@@ -107,7 +107,7 @@ export const DeletePulseDraftRequestSchema = z.object({
 export const PreparePulsePublishRequestSchema = DeletePulseDraftRequestSchema;
 export const PublishPulseDraftRequestSchema =
   PreparePulsePublishRequestSchema.extend({
-    commandId: z.string().uuid(),
+    commandId: z.guid(),
     previewFingerprint: id,
   });
 export type CreatePulseDraftRequest = z.infer<
@@ -330,11 +330,11 @@ export const PulseProviderDiagnosticSchema = z.object({
 export const PulseMetricVariantSchema = z.object({
   metricId: id,
   name: z.string(),
-  measurementPeriod: z.unknown(),
+  measurementPeriod: z.unknown().optional(),
   timeframeLabel: z.string(),
   filters: z.array(z.unknown()),
-  comparison: z.unknown(),
-  specification: z.record(z.unknown()),
+  comparison: z.unknown().optional(),
+  specification: z.record(z.string(), z.unknown()),
   isDefault: z.boolean().nullable(),
   isScoped: z.boolean(),
   scopedState: z.enum(['default', 'filtered', 'variant', 'unknown']),
@@ -391,12 +391,13 @@ export type PulseInventoryPatch = z.infer<typeof PulseInventoryPatchSchema>;
 const availability = z.enum(['available', 'partial', 'unavailable']);
 export const PulseFollowStateSchema = z.object({
   coverage: z.object({ status: z.enum(['available', 'partial', 'unavailable']), canLoadMore: z.boolean() }).optional(),
-  userFollowsByMetricId: z.record(z.boolean()),
-  groupFollowsByMetricId: z.record(z.boolean()),
-  groupFollowerIdsByMetricId: z.record(z.array(z.string())),
-  userFollowerIdsByMetricId: z.record(z.array(z.string())),
-  followerCountsByMetricId: z.record(z.number()),
+  userFollowsByMetricId: z.record(z.string(), z.boolean()),
+  groupFollowsByMetricId: z.record(z.string(), z.boolean()),
+  groupFollowerIdsByMetricId: z.record(z.string(), z.array(z.string())),
+  userFollowerIdsByMetricId: z.record(z.string(), z.array(z.string())),
+  followerCountsByMetricId: z.record(z.string(), z.number()),
   availabilityByMetricId: z.record(
+    z.string(),
     z.object({
       status: availability,
       relationshipStatus: z.enum(['available', 'partial', 'unavailable', 'not_requested']),
@@ -498,7 +499,7 @@ export const PulseVariantResultSchema = z.object({
     .enum(['visible', 'pending_visibility', 'failed'])
     .optional(),
   metricId: z.string().optional(),
-  requestedSpecification: z.record(z.unknown()),
+  requestedSpecification: z.record(z.string(), z.unknown()),
   error: z.string().optional(),
 });
 export const PulseVariantSummarySchema = z.object({

@@ -1,6 +1,6 @@
 {
   "name": "@pulse-metric-studio/shared",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -13,6 +13,6 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "zod": "^3.24.1"
+    "zod": "^4.6.7"
   }
 }
