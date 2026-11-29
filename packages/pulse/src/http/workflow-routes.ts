@@ -45,7 +45,7 @@ function applicationErrorResponse(error: unknown): MutationJobResponse | undefin
     body: { code: error.code, message: error.message, ...(error.details ? { details: error.details } : {}) },
   };
 }
-function parse<Schema extends z.ZodTypeAny>(schema: Schema, input: unknown): z.output<Schema> {
+function parse<T>(schema: z.ZodType<T>, input: unknown): T {
   const result = schema.safeParse(input);
   if (!result.success)
     throw new PulseApplicationError(
