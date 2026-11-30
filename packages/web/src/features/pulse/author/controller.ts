@@ -891,8 +891,11 @@ export function createAuthorController(
           if (current()) {
             update(id, { preview: null, publishError: `${errorMessage(error)} The result is unconfirmed. Check this publication before starting a new review.` });
             try {
-              const attempt = await transport.readPublication(id, owner, request.commandId);
-              if (current() && attempt?.draftId === id && attempt.request.commandId === request.commandId) applyAttempt(id, attempt, true);
+              // Another editor can win preparation for this draft and account before ours.
+              const blockedByAnother = !sent && error instanceof PulseApiError && error.code === "publication_busy";
+              const attempt = await transport.readPublication(id, owner, blockedByAnother ? undefined : request.commandId);
+              if (current() && attempt?.draftId === id && (blockedByAnother || attempt.request.commandId === request.commandId))
+                applyAttempt(id, attempt, true);
             } catch (lookupError) {
               if (current()) update(id, { publishError: `${errorMessage(error)} The result is unconfirmed. Status lookup failed. ${errorMessage(lookupError)}` });
             }

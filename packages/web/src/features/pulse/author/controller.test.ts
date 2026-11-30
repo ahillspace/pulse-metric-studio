@@ -1144,3 +1144,25 @@ test("a recovered job that expired reads the final durable receipt without resub
   assert.equal(activeEditor(store.getState())?.pendingPublication, null);
   assert.equal(activeEditor(store.getState())?.receipt?.id, request.commandId);
 });
+
+test("a competing editor recovers the publication that won preparation for this draft", async (t) => {
+  let winner: PulsePublicationAttempt | null = null;
+  const readIds: Array<string | undefined> = [];
+  const { store } = fixture({
+    readPublication: async (_id: string, _owner: unknown, id?: string) => {
+      readIds.push(id);
+      return id === undefined || id === winner?.request.commandId ? winner : null;
+    },
+    preparePublication: async () => {
+      throw new PulseApiError("A publication is pending.", 409, "publication_busy");
+    },
+    publish: async () => assert.fail("the losing editor must never publish"),
+  });
+  t.after(() => store.getState().dispose());
+  await store.getState().openDraft("a");
+  await store.getState().reviewPublication();
+  winner = { draftId: "a", state: "prepared", request: { commandId: crypto.randomUUID(), previewFingerprint: "other review", expectedRevision: 1 } };
+  await store.getState().publishReviewed();
+  assert.deepEqual(readIds, [undefined, undefined]);
+  assert.deepEqual(activeEditor(store.getState())?.pendingPublication, winner.request);
+});
