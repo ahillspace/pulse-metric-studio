@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { useTestBrowserSession } from "../../../testing/browser-session";
+import { useTestBrowserSession } from "../../../../test/browser-session";
 import { pulseApi } from "./client";
 import { receipt } from "../testing/fixtures";
 
