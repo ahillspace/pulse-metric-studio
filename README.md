@@ -99,8 +99,8 @@ Operating-system trust prompts still depend on the signing, quarantine, and loca
 - A provider can mint short-lived tokens with a credential command; the first time a new command runs, the app shows the exact command and asks you to allow it. Saved commands are never shown again in Settings, because their arguments can contain secrets.
 - The backend trusts your operating system's certificate store so that corporate TLS inspection works, which means any root certificate your system trusts can inspect Tableau and AI traffic.
 - **The app supplies datasource metadata, not underlying data rows, to the AI authoring prompt.**
-  This includes field names, captions, types, and calculated-field formulas.
-  VizQL Data Service (VDS) data queries for dimension values, counts, and filter validation are constructed and executed deterministically by application code; those queries and their results are not added to the assistant's context.
+  VizQL Data Service (VDS) field metadata feeds the catalog, which supplies field names, captions, types, and calculated-field formulas.
+  VDS data queries for dimension values, counts, and filter validation are constructed and executed deterministically by application code; those queries and their results are not added to the assistant's context.
   The assistant also receives your conversation, pasted content, and current draft context.
   Local agents can independently retrieve additional data through their configured tools and include it in requests to their provider.
 

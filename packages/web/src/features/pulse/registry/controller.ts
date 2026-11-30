@@ -555,12 +555,8 @@ export function createRegistryController(
               createdMetricIds: [
                 ...new Set([
                   ...state.createdMetricIds,
-                  ...summary.results
-                    .filter(
-                      (result) =>
-                        result.creationStatus === "created" && result.metricId,
-                    )
-                    .map((result) => result.metricId!),
+                  ...summary.results.flatMap(result =>
+                    result.creationStatus === "created" && result.metric && !result.sharedWithSourceMetricId ? [result.metric.metricId] : []),
                 ]),
               ],
             }));

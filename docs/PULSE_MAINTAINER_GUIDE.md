@@ -261,8 +261,9 @@ The [audit findings](ARCHITECTURE_AUDIT.md#findings-and-recommendations) identif
    Conversation survives proposal discard; requests use current input even when background saving fails.
 4. Publication saves the intended document and asks the backend to review that exact revision.
 5. The backend refreshes datasource metadata, validates meaning, serializes provider requests, and returns a preview fingerprint.
-6. The approved command includes the revision, fingerprint, and a new command ID.
-7. Before any remote write, one local transaction records the run, every intended definition, the chosen audience, and the original site content URL.
+6. Author first saves a prepared command containing the approved revision and fingerprint under the draft and acting account.
+   After the server acknowledges this intent, Author submits the same command ID for publication.
+7. Before any remote write, the server revalidates the review and admits the prepared command in one transaction with every intended definition, the audience, and the original site content URL.
 8. The backend records each confirmed remote ID before optional group and subscription work.
 9. Author displays a result dialog with creation counts, diagnostics, and actions.
    Activity retains the complete receipt while disconnected.
@@ -291,7 +292,8 @@ The follow receipt records its mode, captured self recipient when applicable, an
 Digest groups use `pmStudio - Datasource Name - chosen name`, with the complete datasource and audience labels.
 The transport escapes XML while preserving the group name.
 Group actions use recorded group IDs and publication ownership.
-A publication's creates, group setup, and membership share one pacer, and its follows go out as one paced subscription batch.
+Definition creates, group setup, membership, and subscriptions share the job's pacing sequence.
+Each subscription request checkpoints one metric so the receipt can distinguish earlier confirmed follows, the currently dispatched follow, and unsent work.
 The publish job's total counts each metric creation and each follow.
 Cancel or the time limit stops a publication before its next write: later metrics are `not_attempted` with a not-sent diagnostic, and unsent follow, group, and membership steps are `not_attempted`.
 Created metrics stay published and their receipt stays eligible for undo.
@@ -311,8 +313,13 @@ The app does not replay publications when it restarts.
 An interrupted request can have a confirmed creation, a confirmed rejection, an unknown outcome, or an item never attempted.
 Inventory visibility is separate from creation: a definition can be confirmed while its default metric is still pending.
 
-A repeated submission with the same command ID and reviewed input returns the stored receipt.
-Reusing the ID with different input is rejected.
+Author looks up the original command for the open draft and account after a disconnect or reload.
+The command can still be preparing when its receipt is absent.
+An admitted command returns its stored receipt for the same request, including while its job is running.
+A running receipt keeps the editor associated with that command.
+A different request under the same ID is rejected, and cleared history retains a compact ID and hash to prevent replay.
+Reviewing remaining work selects eligible unsent or conclusively rejected definitions and switches off optional following.
+A duplicate-definition rejection leaves the existing definition unowned by the new attempt.
 SQLite admission and Tableau writes remain separate operations.
 
 When an outcome is unknown:
@@ -398,7 +405,9 @@ Absent site records remain unknown until site-negative coverage is qualified aga
 The default backend keeps site-negative qualification disabled.
 Personal-only queries cannot establish group or all-follower absence.
 Unchanged metric IDs and group reuse existing evidence; cached group identities support local reprojection.
-Detail acquisition does not send a separate summary-count request or replace valid counts with missing fields.
+Summary and detail counts invalidate retained identities when they disagree, including identities retained through complete site discovery.
+A detail page that contradicts its count remains incomplete and can be read again.
+A same-count external replacement requires an explicit refresh.
 Follower-count requests send at most 100 metric IDs each; this is a local request-size bound, not a Tableau limit.
 A 400 or 414 response splits the batch in half and retries both halves, with a fixed number of extra sends per batch, so one rejected ID does not cost its neighbours their counts.
 Authentication failures from count reads stop the request instead of becoming unavailable counts.
@@ -449,7 +458,9 @@ Create can rebase a truly missing or evicted snapshot onto the latest safe backe
 This fallback validates source facts through cold reads; retained snapshots with a different owner or datasource are rejected.
 Without a safe owned base, create returns 409 and requests **Refresh metrics** before sending writes.
 The provider's validated creation Boolean and metric ID establish created or existing outcomes without metric-list propagation polling.
-Every supplied supported response coordinate must match the captured metric, definition, site, datasource, and destination specification.
+Each supplied metric, definition, and site identity alias must agree with the reported destination ID and the requested definition and site.
+Tableau can normalize optional specification fields.
+The inventory row uses the requested specification after the identity checks pass.
 Conflicting aliases retain the known created or existing disposition and metric ID, but cannot produce mergeable inventory evidence.
 Missing display enrichment retains trusted captured facts; unknown default status remains unknown.
 Confirmed normalized rows merge by metric ID into a cloned backend snapshot and the current display.

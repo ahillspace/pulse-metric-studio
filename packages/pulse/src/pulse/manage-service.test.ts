@@ -132,7 +132,7 @@ test('date forking preserves bounded structured provider diagnostics', async () 
   assert.ok((outcomes[0]?.error?.length ?? 0) <= 300);
 });
 
-test('date forking keeps a created variant whose response metadata differs from the request', async () => {
+test('date forking preserves a confirmed creation and diagnoses conflicting definition identity', async () => {
   const outcomes = await forkMetrics(session, [
     { sourceMetricId: 'metric-1', timeframeKey: 'LAST_30_DAYS' },
   ], dependencies({
@@ -140,7 +140,7 @@ test('date forking keeps a created variant whose response metadata differs from 
   }));
   assert.equal(outcomes[0]?.status, 'created');
   assert.equal(outcomes[0]?.creationStatus, 'created');
-  assert.equal(outcomes[0]?.error, undefined);
+  assert.match(outcomes[0]?.error ?? '', /conflicting definition identity/i);
 });
 
 test('timeframe payloads use singular last_x_period and reject invalid custom periods', () => {
@@ -355,7 +355,7 @@ test('follow state uses the selected group and retains partial per-metric failur
     { selectedGroupId: 'group-selected' },
     dependencies({
       followerCounts: async () => ({
-        countsByMetricId: { 'metric-1': 2 },
+        countsByMetricId: { 'metric-1': 3 },
         errorsByMetricId: { 'metric-2': { message: 'count unavailable' } },
       }),
       listSubscriptions: async (_session, metricId) => {

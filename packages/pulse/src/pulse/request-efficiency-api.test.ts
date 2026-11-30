@@ -146,3 +146,58 @@ for (const filtered of [false, true]) test(`expired inventory then a ${filtered 
 
   } finally { await app.close(); Date.now = originalNow; globalThis.fetch = originalFetch; clearSession(); invalidateFieldsCache(); }
 });
+
+test('variant creation evidence survives contradictory aliases without granting inventory or deletion authority', async () => {
+  const originalFetch = globalThis.fetch;
+  const session: TableauSession = { serverUrl: 'https://example.test', siteContentUrl: 'site', siteId: 'site', userId: 'variant-owner', token: 'token', apiVersion: '3.27' };
+  setSession(session, { connectionId: 'connection', patSecret: '' });
+  const context = { connectionId: 'connection', serverUrl: session.serverUrl, siteId: session.siteId, datasourceLuid: 'datasource' };
+  const definition = { metadata: { id: 'definition' }, specification: { datasource: { id: 'datasource' } } };
+  const sources = ['a', 'b'].map(id => ({ id, definition_id: 'definition', specification: {}, is_default: false }));
+  let destination: Record<string, unknown> = {}, created = true;
+  const calls: string[] = [];
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    calls.push(path);
+    if (path.endsWith('/definitions')) return Response.json({ definitions: [definition] });
+    if (path.endsWith('/definition/metrics')) return Response.json({ metrics: sources });
+    if (path.endsWith('/metrics:getOrCreate')) return Response.json({ metric: destination, is_metric_created: created });
+    assert.fail(`Unexpected provider call ${path}`);
+  };
+  const app = Fastify();
+  registerPulseRoutes(app);
+  try {
+    const inventory = (await app.inject({ method: 'GET', url: '/api/pulse/existing-metrics?datasourceLuid=datasource&refresh=true' })).json();
+    const { snapshotId } = inventory;
+    for (created of [true, false]) for (const [coordinate, conflict] of [
+      ['metric', { id: 'other', metadata: { id: 'reported' } }],
+      ['definition', { definition_id: 'other' }],
+      ['definition', { specification_reference: { definition_id: 'other' } }],
+      ['definition', { definition: { metadata: { id: 'other' } } }],
+      ['site', { site_id: 'other' }],
+      ['site', { site: { id: 'other' } }],
+    ] as const) {
+      calls.length = 0;
+      destination = Object.assign({ id: 'reported', definition_id: 'definition', site_id: 'site' }, conflict);
+      const response = await app.inject({ method: 'POST', url: '/api/pulse/metrics/fork', payload: {
+        version: 1, context, snapshotId, sourceMetricIds: ['a', 'b'], timeframe: { key: 'LAST_30_DAYS' }, clauses: [],
+      } });
+      assert.equal(response.statusCode, 200, response.body);
+      const summary = response.json();
+      assert.deepEqual([summary.created, summary.existing, summary.failed], created ? [1, 0, 0] : [0, 1, 0]);
+      assert.equal(summary.inventoryPatch, undefined);
+      assert.equal(summary.results[0].creationStatus, created ? 'created' : 'existing');
+      assert.equal(summary.results[1].sharedWithSourceMetricId, 'a');
+      for (const result of summary.results) {
+        assert.equal(result.metricId, 'reported');
+        assert.equal(result.metric, undefined);
+        assert.equal(result.reconciliationStatus, 'failed');
+        assert.match(result.error, new RegExp(coordinate, 'i'));
+      }
+      const review = (metricId: string) => app.inject({ method: 'POST', url: '/api/pulse/registry/delete-preview', payload: { context, snapshotId, metricIds: [metricId], definitionIds: [] } });
+      assert.equal((await review('reported')).statusCode, 409);
+      assert.equal((await review('a')).statusCode, 200);
+      assert.deepEqual(calls.map(path => path.split('/').at(-1)), ['metrics:getOrCreate']);
+    }
+  } finally { await app.close(); globalThis.fetch = originalFetch; clearSession(); }
+});
