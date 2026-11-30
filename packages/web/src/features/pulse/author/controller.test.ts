@@ -1036,12 +1036,15 @@ test("a throttled publication shows its progress and Cancel stops it with a stop
   stopped.items.push({ ...stopped.items[0], itemIndex: 1, name: "Profit", creationStatus: "not_attempted", definitionId: null, metricId: null, resolutionStatus: "pending",
     diagnostic: { message: "Not sent: the publication stopped before this metric." } } as any);
   stopped.unattemptedCount = 1;
+  stopped.items.push({ ...stopped.items[1], itemIndex: 2, name: "Revenue", creationStatus: "unknown", diagnostic: { message: "Tableau lost contact after dispatch." } });
+  stopped.unknownCount = 1;
   pending.resolve(stopped);
   await publishing;
   const entry = store.getState().entries.a;
   assert.equal(entry.publishJob, null, "progress goes away once the publication answers");
   assert.equal(entry.receipt?.id, "receipt");
-  assert.equal(entry.publishNotice, "The publication was cancelled. Created metrics stay published; the rest were not sent.");
+  assert.equal(entry.receipt?.items[2].creationStatus, "unknown");
+  assert.equal(entry.publishNotice, "The publication was cancelled. Some publication steps were not sent. Review the item and follow results.");
   assert.equal(entry.publishError, null);
   store.getState().closeReceipt();
   assert.equal(store.getState().entries.a.publishNotice, null);
@@ -1049,7 +1052,7 @@ test("a throttled publication shows its progress and Cancel stops it with a stop
 
 test("a publication that reached its time limit says so, and one that finished before Cancel took effect does not", async (t) => {
   for (const [stopReason, unsent, expected] of [
-    ["time_limit", true, "The publication stopped after 2 hours. Created metrics stay published; the rest were not sent."],
+    ["time_limit", true, "The publication stopped after 2 hours. Some publication steps were not sent. Review the item and follow results."],
     ["cancelled", false, null],
   ] as const) {
     const { store } = fixture({

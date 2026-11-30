@@ -139,7 +139,6 @@ export function createActivityController(
       const owner = captureSessionOwner();
       const request = ++selectionRequest;
       let directoryChanged = false;
-      const before = JSON.stringify(get().receiptById[id]?.follow.group.deletion ?? null);
       set({ groupBusy: true, groupError: null, groupReceiptId: id });
       const job = beginJob(owner);
       try {
@@ -148,10 +147,8 @@ export function createActivityController(
         directoryChanged = deletion?.status === "deleted" || deletion?.status === "unknown";
         get().received(receipt);
         if (request === selectionRequest) set({ selected: receipt });
-        // A stopped deletion that was never sent leaves the receipt as it was;
-        // an unconfirmed one keeps its own warning.
-        if (job.stopReason && deletion?.status !== "unknown" && JSON.stringify(deletion ?? null) === before)
-          set({ groupError: stoppedMessage(job.stopReason, "The group deletion", "The group was not deleted.") });
+        if (job.stopReason && !deletion)
+          set({ groupError: stoppedMessage(job.stopReason, "The group deletion", "No group deletion was recorded.") });
       } catch (error) {
         directoryChanged = !(error instanceof PulseApiError) || error.status >= 500;
         set({ groupError: errorMessage(error) });
@@ -172,8 +169,13 @@ export function createActivityController(
         const receipt = await transport.undo(id, job.observe);
         get().received(receipt);
         if (request === selectionRequest) set({ selected: receipt });
-        if (job.stopReason && receipt.undoEligible)
-          set({ undoError: stoppedMessage(job.stopReason, "The undo", "Deleted metrics stay deleted; the rest were not sent.") });
+        if (job.stopReason) {
+          const outcomes = new Set(receipt.items.map(item => item.undoStatus));
+          if (outcomes.has("unknown"))
+            set({ undoError: stoppedMessage(job.stopReason, "The undo", "Verify unconfirmed deletions in Tableau before retrying.") });
+          else if (outcomes.has("pending") || outcomes.has("failed"))
+            set({ undoError: stoppedMessage(job.stopReason, "The undo", "Review the remaining deletion results before retrying.") });
+        }
       } catch (error) {
         set({ error: errorMessage(error), undoError: errorMessage(error) });
       } finally {

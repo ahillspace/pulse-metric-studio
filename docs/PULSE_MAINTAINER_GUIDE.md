@@ -301,7 +301,7 @@ Each subscription request checkpoints one metric so the receipt can distinguish 
 The publish job's total counts each metric creation and each follow.
 Cancel or the time limit stops a publication before its next write: later metrics are `not_attempted` with a not-sent diagnostic, and unsent follow, group, and membership steps are `not_attempted`.
 Created metrics stay published and their receipt stays eligible for undo.
-Author shows the receipt with a notice that the publication stopped and the rest were not sent.
+Author identifies unsent steps from the receipt, which preserves confirmed, rejected, and unconfirmed writes alongside them.
 
 For a new rule, add pure validation in `packages/shared/src/pulse-domain.ts` and verify the relevant UI workflow.
 Use [`pulse-domain.test.ts`](../packages/shared/src/pulse-domain.test.ts) for pure rules, [`pulse-workflows.test.ts`](../packages/server/src/pulse-workflows.test.ts) for route integration, and [authoring UI tests](../packages/web/src/features/pulse/author/authoring-ui.test.tsx) for presentation.
@@ -339,7 +339,8 @@ Undo compensates confirmed definition creations and rechecks connection ownershi
 It is a destructive action against those definitions, including their Tableau dependents; review the displayed scope before using it.
 Group deletion is a separate receipt-owned operation for groups confirmed created by that publication.
 Undo and group deletion run as mutation jobs; their confirmation dialogs show progress and Cancel once Tableau limits them.
-A stopped undo keeps confirmed deletions and leaves unsent metrics pending, so the receipt stays eligible for another undo.
+A stopped undo preserves each recorded deletion outcome.
+Activity directs the user to verify unconfirmed deletions in Tableau before retrying.
 A stopped group deletion that was never sent restores the group's previous deletion outcome.
 Author and Activity read the same updated receipt outcomes.
 Activity places actions for the selected publication above its history and details, retaining the receipt's original connection and eligibility guards.

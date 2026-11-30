@@ -292,7 +292,7 @@ test("a throttled undo shows its progress, and Cancel stops it with a stopped me
   assert.equal(store.getState().job, null);
   assert.equal(store.getState().undoBusy, false);
   assert.equal(store.getState().undoReceiptId, "receipt");
-  assert.equal(store.getState().undoError, "The undo was cancelled. Deleted metrics stay deleted; the rest were not sent.");
+  assert.equal(store.getState().undoError, "The undo was cancelled. Review the remaining deletion results before retrying.");
 });
 
 test("an undo that finished before its cancel took effect reports no stop", async () => {
@@ -311,7 +311,7 @@ test("an undo that finished before its cancel took effect reports no stop", asyn
 
 test("a stopped group deletion that was never sent says the group remains, and one Tableau answered keeps its outcome", async () => {
   for (const [deletion, expected] of [
-    [undefined, "The group deletion was cancelled. The group was not deleted."],
+    [undefined, "The group deletion was cancelled. No group deletion was recorded."],
     [{ status: "deleted" as const }, null],
     [{ status: "unknown" as const, message: "Response was lost." }, null],
   ] as const) {
@@ -333,4 +333,30 @@ test("a stopped group deletion that was never sent says the group remains, and o
     assert.equal(store.getState().groupError, expected, deletion?.status ?? "not sent");
     assert.equal(store.getState().job, null);
   }
+});
+
+test("stopping an undo after a sent DELETE loses its response preserves uncertainty", async () => {
+  const dispatched = deferred<void>();
+  const result = deferred<PulsePublishReceipt>();
+  const store = createActivityController({
+    listReceipts: async () => ({ receipts: [], total: 0, offset: 0, limit: 20 }),
+    readReceipt: async id => receipt(id),
+    undo: async (_id, observe) => {
+      observe?.(activityJob("undo"));
+      dispatched.resolve();
+      return result.promise;
+    },
+    cancelJob: async () => activityJob("undo", { state: "stopping", stopReason: "cancelled" }),
+  });
+  const undoing = store.getState().undo("receipt");
+  await dispatched.promise;
+  await store.getState().cancelJob();
+  const saved = receipt();
+  saved.items[0].undoStatus = "unknown";
+  saved.items[0].undoDiagnostic = { message: "The dispatched DELETE lost its response." };
+  result.resolve(saved);
+  await undoing;
+  assert.equal(store.getState().selected?.items[0].undoStatus, "unknown");
+  assert.match(store.getState().undoError ?? "", /unconfirmed deletions.*Tableau/i);
+  assert.doesNotMatch(store.getState().undoError ?? "", /not sent/i);
 });

@@ -224,8 +224,8 @@ test("publication review shows throttled progress with Cancel while publishing, 
   stopped.items.push({ ...stopped.items[0], itemIndex: 1, name: "Profit", creationStatus: "not_attempted", diagnostic: { message: "Not sent: the publication stopped before this metric." } });
   stopped.unattemptedCount = 1;
   const result = render({ preview: null, publishBusy: false, pendingPublication: null, receiptOpen: true, publishJob: null, receipt: stopped,
-    publishNotice: "The publication was cancelled. Created metrics stay published; the rest were not sent." });
-  assert.match(result, /The publication was cancelled\. Created metrics stay published; the rest were not sent\./);
+    publishNotice: "The publication was cancelled. Some publication steps were not sent. Review the item and follow results." });
+  assert.match(result, /The publication was cancelled\. Some publication steps were not sent\. Review the item and follow results\./);
   assert.match(result, /1 not sent/);
   assert.match(result, /Profit\s+Not sent\s+Not sent: the publication stopped before this metric\./);
 });

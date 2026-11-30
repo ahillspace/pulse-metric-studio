@@ -886,7 +886,7 @@ export function createAuthorController(
           if (current()) {
             receiptResult(id, request, receipt, true);
             if (job.stopReason && publicationLeftUnsent(receipt))
-              update(id, { publishNotice: stoppedMessage(job.stopReason, "The publication", "Created metrics stay published; the rest were not sent.") });
+              update(id, { publishNotice: stoppedMessage(job.stopReason, "The publication", "Some publication steps were not sent. Review the item and follow results.") });
           }
         } catch (error) {
           if (current()) {
