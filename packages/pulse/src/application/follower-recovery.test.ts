@@ -58,3 +58,28 @@ test('a terminal page that still contradicts a fresh count stays incomplete unti
   assert.equal(second.availabilityByMetricId.m?.followerIdsStatus, 'available');
   assert.deepEqual(second.userFollowerIdsByMetricId?.m, ids);
 });
+
+test('a slow follower page cannot restore complete identities contradicted by a later summary', async () => {
+  let markPending!: () => void, finishPage!: () => void;
+  const pending = new Promise<void>(resolve => { markPending = resolve; });
+  const release = new Promise<void>(resolve => { finishPage = resolve; });
+  let count = 1;
+  const deps: SubscriptionDependencies = { ...defaultDependencies,
+    followerCounts: async () => ({ countsByMetricId: { m: count }, errorsByMetricId: {} }),
+    listSubscriptionPage: async (_session, { metricId }) => {
+      if (!metricId) return { subscriptions: [], nextPageToken: null };
+      markPending();
+      await release;
+      return { subscriptions: [{ metricId, follower: { type: 'USER', id: 'Alice' } }], nextPageToken: null };
+    },
+  };
+  const read = (detail: boolean) => getFollowState(session, 'user', [], ['m'], { detail }, deps);
+  const first = read(true);
+  await pending;
+  count = 2;
+  assert.equal((await read(false)).followerCountsByMetricId.m, 2);
+  finishPage();
+  const stale = await first;
+  assert.notEqual(stale.availabilityByMetricId.m?.followerIdsStatus, 'available');
+  assert.notEqual(stale.followerCountsByMetricId.m, 1);
+});

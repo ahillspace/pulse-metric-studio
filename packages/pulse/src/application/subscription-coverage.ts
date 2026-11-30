@@ -20,10 +20,12 @@ export const SUBSCRIPTION_READ_CONCURRENCY = 5;
 
 interface TargetCoverage { records: SubscriptionRecord[]; complete: boolean; token?: string; seen: Set<string>; pages: number; scanned: number; version: number; demanded: boolean; terminal?: boolean; pending?: Promise<void>; error?: unknown }
 interface ViewCoverage {
+  counts: Map<string, { value: number; sequence: number }>;
   scope: 'site' | 'user'; metricIds: Set<string>; siteEligible: Set<string>; site: TargetCoverage; discovered: boolean; discovery?: Promise<void>;
   targeted: Map<string, TargetCoverage>; invalidated: Set<string>;
 }
 interface CoverageStore { owner: ReturnType<typeof getSessionContext>; coordinates: string; views: Map<string, ViewCoverage> }
+let countReadSequence = 0;
 const stores = new WeakMap<TableauSession, Map<object, CoverageStore>>();
 /** Per-metric invalidation epochs, so a count read before a mutation cannot settle coverage after it. */
 const epochs = new WeakMap<TableauSession, Map<string, number>>();
@@ -36,6 +38,7 @@ export function invalidateSubscriptionCoverage(session: TableauSession, metricId
   const counter = epochs.get(session) ?? new Map<string, number>(); epochs.set(session, counter);
   for (const id of metricIds) counter.set(id, (counter.get(id) ?? 0) + 1);
   for (const store of stores.get(session)?.values() ?? []) for (const view of store.views.values()) for (const id of metricIds) {
+    view.counts.delete(id);
     view.invalidated.add(id); const target = view.targeted.get(id); if (target) target.version++;
     view.targeted.delete(id);
   }
@@ -70,6 +73,7 @@ export async function readCoverageCounts(session: TableauSession, metricIds: str
   const epoch = (id: string) => epochs.get(session)?.get(id) ?? 0;
   const started = new Map(metricIds.map(id => [id, epoch(id)]));
   const current = ownerFence(session);
+  const sequence = ++countReadSequence;
   const result = await dependencies.followerCounts(session, metricIds);
   if (!current()) throw new Error('The Tableau session changed while follower counts were loading.');
   const countsByMetricId: Record<string, number> = {};
@@ -82,7 +86,14 @@ export async function readCoverageCounts(session: TableauSession, metricIds: str
     countsByMetricId[id] = count;
     const store = stores.get(session)?.get(dependencies);
     for (const view of store?.views.values() ?? []) {
-      if (view.metricIds.has(id)) retireContradictedCoverage(view, id, count);
+      if (!view.metricIds.has(id)) continue;
+      const previous = view.counts.get(id);
+      if (previous && previous.sequence > sequence) {
+        countsByMetricId[id] = previous.value;
+        continue;
+      }
+      view.counts.set(id, { value: count, sequence });
+      retireContradictedCoverage(view, id, count);
     }
   }
   return { countsByMetricId, errorsByMetricId };
@@ -105,11 +116,12 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
   const inventory = options.snapshotId ? getInventoryView(session, options.snapshotId) : undefined;
   const key = inventory?.viewId ?? 'legacy';
   let view = store.views.get(key);
-  if (!view) { const ids = inventory?.metricIds ?? metricIds; view = { scope: options.personalOnly ? 'user' : 'site', metricIds: new Set(ids), siteEligible: new Set(ids), site: fresh(), discovered: false, targeted: new Map(), invalidated: new Set() }; store.views.set(key, view); while (store.views.size > 8) store.views.delete(store.views.keys().next().value!); }
+  if (!view) { const ids = inventory?.metricIds ?? metricIds; view = { counts: new Map(), scope: options.personalOnly ? 'user' : 'site', metricIds: new Set(ids), siteEligible: new Set(ids), site: fresh(), discovered: false, targeted: new Map(), invalidated: new Set() }; store.views.set(key, view); while (store.views.size > 8) store.views.delete(store.views.keys().next().value!); }
   if (inventory) {
     if (metricIds.some(id => !inventory.metricIds.includes(id))) throw new Error('Requested subscriptions do not belong to the retained datasource inventory.');
     view.metricIds = new Set(inventory.metricIds);
     view.site.records = view.site.records.filter(record => record.metricId && view!.metricIds.has(record.metricId));
+    for (const id of view.counts.keys()) if (!view.metricIds.has(id)) view.counts.delete(id);
     for (const id of view.targeted.keys()) if (!view.metricIds.has(id)) view.targeted.delete(id);
   } else for (const id of metricIds) view.metricIds.add(id);
   // Counts are read only after ownership is validated. They come from this request, so they are newer than
@@ -118,7 +130,7 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
   const countEpochs = new Map(metricIds.map(id => [id, epochOf(id)]));
   const counts = options.readFollowerCounts ? await options.readFollowerCounts() : {};
   if (!current()) throw new Error('The Tableau session changed while followers were loading.');
-  const freshCount = (id: string) => countEpochs.get(id) === epochOf(id) && typeof counts[id] === 'number' ? counts[id] : undefined;
+  const freshCount = (id: string) => countEpochs.get(id) === epochOf(id) && typeof counts[id] === 'number' ? (view!.counts.get(id)?.value ?? counts[id]) : undefined;
   const captured = view;
   let calls = 0, halted = false;
   const canSend = () => { if (!current()) throw new Error('The Tableau session changed while followers were loading.'); if (halted || calls >= SUBSCRIPTION_CALLS_PER_REQUEST) return false; calls++; return true; };
@@ -227,7 +239,7 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
     if (!target || view.targeted.get(metricId) !== target || chosenAt.get(metricId) !== epochOf(metricId)) {
       entries.push({ metricId, subscriptions: null, complete: false, canLoadMore: true, diagnostic: { message: CHANGED_WHILE_LOADING } }); continue;
     }
-    const count = freshCount(metricId);
+    const count = view.counts.get(metricId)?.value ?? freshCount(metricId);
     if (target.complete && count !== undefined && identityCount(target.records) !== count) {
       view.targeted.delete(metricId);
       entries.push({ metricId, subscriptions: target.records, complete: false, canLoadMore: true,
@@ -242,6 +254,10 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
   if (!current()) throw new Error('The Tableau session changed while followers were loading.');
   const complete = entries.every(entry => entry.complete);
   const canLoadMore = entries.some(entry => entry.canLoadMore);
-  const currentCounts = Object.fromEntries(Object.entries(counts).filter(([id]) => freshCount(id) !== undefined));
+  const currentCounts: Record<string, number> = {};
+  for (const id of metricIds) {
+    const count = freshCount(id);
+    if (count !== undefined) currentCounts[id] = count;
+  }
   return { entries, counts: currentCounts, coverage: { status: complete ? 'available' : entries.some(entry => entry.subscriptions) ? 'partial' : 'unavailable', canLoadMore } };
 }
