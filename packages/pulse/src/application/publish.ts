@@ -143,6 +143,15 @@ function definitiveRejection(error: unknown): boolean {
   return error instanceof TableauError && [400, 401, 403, 404, 422].includes(error.status);
 }
 
+function deletionStatusAfterError(
+  error: unknown,
+  previous: PulsePublishItemReceipt["undoStatus"] | undefined,
+): "deleted" | "failed" | "unknown" {
+  if (error instanceof TableauError && error.status === 404) return "deleted";
+  // Rejecting this request provides no evidence about an earlier lost response.
+  return previous !== "unknown" && definitiveRejection(error) ? "failed" : "unknown";
+}
+
 export function digestGroupName(
   datasourceName: string,
   audience: string,
@@ -660,18 +669,12 @@ export class PulsePublishService {
             // Tableau never received it, so the earlier outcome still stands.
             if (previous) group.deletion = previous;
             else delete group.deletion;
-          } else
-            group.deletion =
-              error instanceof TableauError && error.status === 404
-                ? { status: "deleted" }
-                : {
-                    status:
-                      error instanceof TableauError &&
-                      [400, 401, 403, 422].includes(error.status)
-                        ? "failed"
-                        : "unknown",
-                    message: pulseOperationErrorMessage(error, 'group-delete', [session.token]),
-                  };
+          } else {
+            const status = deletionStatusAfterError(error, previous?.status);
+            group.deletion = status === "deleted" ? { status } : {
+              status, message: pulseOperationErrorMessage(error, 'group-delete', [session.token]),
+            };
+          }
         }
         this.repository.saveFollow(id, receipt.follow);
         tableauMutationProgress.completed();
@@ -719,13 +722,7 @@ export class PulsePublishService {
               this.repository.saveItem(id, item);
               break;
             }
-            item.undoStatus =
-              error instanceof TableauError && error.status === 404
-                ? "deleted"
-                : error instanceof TableauError &&
-                    [400, 401, 403, 422].includes(error.status)
-                  ? "failed"
-                  : "unknown";
+            item.undoStatus = deletionStatusAfterError(error, previous.undoStatus);
             item.undoDiagnostic =
               item.undoStatus === "deleted" ? null : diagnostic(error, 'delete', session);
           }

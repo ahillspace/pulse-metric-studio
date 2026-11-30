@@ -912,8 +912,8 @@ test("undo retains ambiguous provider failures and confirms an already absent de
       deleteDefinition: async () => {
         attempts++;
         throw new TableauError(
-          attempts === 1 ? "Remote failure after deletion" : "Absent",
-          attempts === 1 ? 500 : 404,
+          attempts === 1 ? "Remote failure after deletion" : attempts === 2 ? "Sign in again" : "Absent",
+          attempts === 1 ? 500 : attempts === 2 ? 401 : 404,
           "",
           "http",
         );
@@ -937,12 +937,20 @@ test("undo retains ambiguous provider failures and confirms an already absent de
       method: "POST",
       url: `/api/pulse/receipts/${request.commandId}/undo`,
     });
-    assert.equal(second.json().items[0].undoStatus, "deleted");
-    await server.inject({
+    assert.equal(second.json().items[0].undoStatus, "unknown");
+    assert.equal(second.json().items[0].undoDiagnostic.status, 401);
+    const clear = await server.inject({ method: "DELETE", url: `/api/pulse/receipts/${request.commandId}` });
+    assert.equal(clear.statusCode, 409);
+    assert.equal(clear.json().code, "receipt_uncertain");
+    const confirmed = await server.inject({
       method: "POST",
       url: `/api/pulse/receipts/${request.commandId}/undo`,
     });
-    assert.equal(attempts, 2);
+    assert.equal(confirmed.json().items[0].undoStatus, "deleted");
+    await server.inject({ method: "POST", url: `/api/pulse/receipts/${request.commandId}/undo` });
+    assert.equal(attempts, 3);
+    const clearConfirmed = await server.inject({ method: "DELETE", url: `/api/pulse/receipts/${request.commandId}` });
+    assert.equal(clearConfirmed.statusCode, 200, clearConfirmed.body);
   } finally {
     await server.close();
   }
@@ -1103,9 +1111,9 @@ test("group deletion rejects reused groups and persists ambiguous failures befor
         })),
       deleteGroup: async () => {
         calls++;
-        throw calls === 1
-          ? new Error("Response lost")
-          : new TableauError("Not found", 404, "", "http");
+        if (calls === 1) throw new Error("Response lost");
+        if (calls === 2) throw new TableauError("Permission denied", 403, "", "http");
+        throw new TableauError("Not found", 404, "", "http");
       },
     },
   });
@@ -1149,8 +1157,20 @@ test("group deletion rejects reused groups and persists ambiguous failures befor
       url: `/api/pulse/receipts/${second.commandId}/delete-group`,
       payload: { groupId: "group-delete-id" },
     });
-    assert.equal(retry.json().follow.group.deletion.status, "deleted");
-    assert.equal(calls, 2);
+    assert.equal(retry.json().follow.group.deletion.status, "unknown");
+    assert.match(retry.json().follow.group.deletion.message, /403/);
+    const clear = await server.inject({ method: "DELETE", url: `/api/pulse/receipts/${second.commandId}` });
+    assert.equal(clear.statusCode, 409);
+    assert.equal(clear.json().code, "receipt_uncertain");
+    const confirmed = await server.inject({
+      method: "POST",
+      url: `/api/pulse/receipts/${second.commandId}/delete-group`,
+      payload: { groupId: "group-delete-id" },
+    });
+    assert.equal(confirmed.json().follow.group.deletion.status, "deleted");
+    assert.equal(calls, 3);
+    const clearConfirmed = await server.inject({ method: "DELETE", url: `/api/pulse/receipts/${second.commandId}` });
+    assert.equal(clearConfirmed.statusCode, 200, clearConfirmed.body);
   } finally {
     await server.close();
   }
