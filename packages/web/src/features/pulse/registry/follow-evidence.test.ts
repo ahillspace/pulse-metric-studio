@@ -1,3 +1,4 @@
+import { useTestBrowserSession } from '../../../../test/browser-session';
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { PulseFollowState } from "@pulse-metric-studio/shared";
@@ -52,6 +53,8 @@ function covered(ids: string[], completed: number): PulseFollowState {
   });
   return result;
 }
+
+useTestBrowserSession();
 
 test("205 demanded metrics retain the first batch's resumable coverage after the final five complete", async (t) => {
   const ids = Array.from({ length: 205 }, (_, index) => `m${index}`);

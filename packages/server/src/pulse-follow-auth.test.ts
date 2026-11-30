@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { clearSession, closeDb, config, saveConnection, setSession, type TableauSession } from '@pulse-metric-studio/core';
 import { registerPulseRoutes } from '@pulse-metric-studio/pulse';
-import { buildApp } from './app.js';
+import { authenticatedApp } from './testing/authenticated-app.js';
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-follow-auth-'));
 config.dataDir = directory;
@@ -39,7 +39,7 @@ test('follow details propagate revoked authentication after memberships were cac
     assert.ok(url.pathname.endsWith('/subscriptions'), url.pathname);
     return Response.json({ subscriptions: [] });
   };
-  const server = buildApp({ registerPulseRoutes });
+  const server = authenticatedApp({ registerPulseRoutes });
   try {
     const inventory = await server.inject('/api/pulse/existing-metrics?datasourceLuid=ds');
     assert.equal(inventory.statusCode, 200, inventory.body);

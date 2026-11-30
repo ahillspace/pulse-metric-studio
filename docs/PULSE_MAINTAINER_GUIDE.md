@@ -77,10 +77,14 @@ Readiness challenges establish that the loopback peer holds the startup secret.
 The OS credential broker has a separate loopback bearer secret delivered through stdin and retained in backend module state.
 These boundaries are implemented in [`PulseTransport`](../src-tauri/src/pulse_transport.rs), [`createDesktopRequestVerifier`](../packages/server/src/desktop.ts), and [`credential_broker.rs`](../src-tauri/src/credential_broker.rs).
 
-Browser development uses ordinary HTTP and an origin allowlist, without desktop request authentication or the native credential approver.
-Its default address is loopback, but `HOST` is configurable.
-It is not an authenticated multi-user hosting boundary.
-See [`buildApp`](../packages/server/src/app.ts) and [`isAllowedAppOrigin`](../packages/core/src/cors.ts).
+In browser mode, [`desktopFetch`](../packages/web/src/desktop-transport.ts) acquires a random server-lifetime capability with a same-origin POST and keeps it in renderer memory.
+[`registerBrowserAuthentication`](../packages/server/src/browser-auth.ts) checks the loopback peer, original Host, Origin, fetch metadata and dedicated bootstrap header before returning the capability in a non-cacheable response.
+Every subsequent API request requires the capability, including status reads.
+Browser HTTP serves local loopback callers and trusts processes running on that machine.
+The development launcher admits the Vite proxy's port, and the proxy preserves Host.
+The browser transport refuses redirects and refreshes the capability once on the pre-handler application challenge after a restart.
+Provider rejections and lost responses do not trigger transport replay.
+Browser mode uses the explicitly selected encrypted credential fallback.
 
 Frontend context changes discard stale responses; they do not establish that remote work stopped.
 [`desktopFetch`](../packages/web/src/desktop-transport.ts) checks an abort signal before dispatch and after return but does not cancel an in-flight native invocation.

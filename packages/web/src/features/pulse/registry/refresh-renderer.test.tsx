@@ -1,3 +1,4 @@
+import { useTestBrowserSession } from '../../../../test/browser-session';
 import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
@@ -35,6 +36,8 @@ async function setup(t: import("node:test").TestContext, id = "a") {
   });
   return { mount: async (visible = false) => { await act(async () => { renderer = create(<ExistingMetrics visible={visible} />); }); return renderer!; } };
 }
+
+useTestBrowserSession();
 
 test("Manager shows continuation only while the unresolved metric is expanded", async (t) => {
   const fixture = await setup(t, "follow-demand");

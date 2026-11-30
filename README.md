@@ -95,7 +95,8 @@ Operating-system trust prompts still depend on the signing, quarantine, and loca
 - Local providers inherit native instructions, tools, skills, hooks, plugins, and MCP servers unless your launch options change them.
   Tool actions take effect directly, outside app proposal review, publication receipts, and undo.
 - Drafts, settings, and publication receipts live in your user profile: `~/Library/Application Support/com.ahillspace.pulsemetricstudio/` on macOS, `%APPDATA%\com.ahillspace.pulsemetricstudio\` on Windows.
-- The app's backend only listens on `127.0.0.1` and accepts requests signed by its own window.
+- The desktop backend listens on `127.0.0.1` and requires requests signed by the native app.
+  In browser development, the local app obtains a temporary, in-memory credential for API requests.
 - A provider can mint short-lived tokens with a credential command; the first time a new command runs, the app shows the exact command and asks you to allow it. Saved commands are never shown again in Settings, because their arguments can contain secrets.
 - The backend trusts your operating system's certificate store so that corporate TLS inspection works, which means any root certificate your system trusts can inspect Tableau and AI traffic.
 - **The app supplies datasource metadata, not underlying data rows, to the AI authoring prompt.**

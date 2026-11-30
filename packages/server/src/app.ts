@@ -22,6 +22,7 @@ import {
 } from '@pulse-metric-studio/core';
 import type { AuthorOpsFn } from '@pulse-metric-studio/core';
 import { createDesktopRequestVerifier, DESKTOP_BODY_LIMIT, DESKTOP_PROTOCOL } from './desktop.js';
+import { registerBrowserAuthentication } from './browser-auth.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -84,8 +85,8 @@ export function buildApp(hooks: FeatureHooks = {}, options: {
       path: requestPath, status: reply.statusCode, durationMs: Math.round(reply.elapsedTime) });
   });
 
-  app.addHook('onRequest', async (request, reply) => {
-    if (desktopToken) {
+  if (desktopToken) {
+    app.addHook('onRequest', async (request, reply) => {
       if (request.url.startsWith('/api/desktop/ready?')) {
         if (!isAllowedCorsOrigin(request.headers.origin)) {
           await reply.code(403).send({ error: 'Cross-origin request is not allowed.' });
@@ -103,26 +104,20 @@ export function buildApp(hooks: FeatureHooks = {}, options: {
         await reply.code(401).send({ error: 'Desktop authentication required.' });
         return;
       }
-    }
-    if (!isAllowedCorsOrigin(request.headers.origin)) {
-      await reply.code(403).send({ message: 'Cross-origin request is not allowed.' });
-    }
-  });
-
-  app.register(cors, {
-    origin(origin, callback) {
-      callback(null, isAllowedCorsOrigin(origin));
-    },
-  });
-  app.register(sensible);
-
-  const desktopBootstrapToken = process.env.PULSE_METRIC_STUDIO_DESKTOP_BOOTSTRAP_TOKEN?.trim();
-  if (desktopBootstrapToken && !desktopToken) {
-    app.get('/api/desktop/bootstrap', async (_request, reply) => {
-      reply.header('Cache-Control', 'no-store');
-      return { token: desktopBootstrapToken };
+      if (!isAllowedCorsOrigin(request.headers.origin)) {
+        await reply.code(403).send({ message: 'Cross-origin request is not allowed.' });
+      }
     });
+
+    app.register(cors, {
+      origin(origin, callback) {
+        callback(null, isAllowedCorsOrigin(origin));
+      },
+    });
+  } else {
+    registerBrowserAuthentication(app);
   }
+  app.register(sensible);
 
   if (desktopToken) {
     app.get('/api/desktop/ready', async (request, reply) => {
@@ -204,7 +199,10 @@ export function buildApp(hooks: FeatureHooks = {}, options: {
     app.register(fastifyStatic, {
       root: webDist,
       setHeaders: (reply, pathname) => {
-        if (pathname === '/' || pathname.endsWith('.html')) reply.header('Cache-Control', 'no-store');
+        if (pathname === '/' || pathname.endsWith('.html')) {
+          reply.header('Cache-Control', 'no-store');
+          reply.header('Content-Security-Policy', "frame-ancestors 'none'");
+        }
       },
       wildcard: false,
     });

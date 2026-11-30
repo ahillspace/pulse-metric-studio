@@ -1,3 +1,4 @@
+import { useTestBrowserSession } from '../../../../test/browser-session';
 import assert from "node:assert/strict";
 import test from "node:test";
 import React, { type ReactElement, type ReactNode } from "react";
@@ -16,6 +17,8 @@ function find(node: ReactNode, predicate: (element: ReactElement<any>) => boolea
     if (found) return found;
   }
 }
+
+useTestBrowserSession();
 
 test("publication previews survive inventory refresh and canceled confirmations while owned mutations invalidate", async (t) => {
   const originalConnection = useConnection.getState();

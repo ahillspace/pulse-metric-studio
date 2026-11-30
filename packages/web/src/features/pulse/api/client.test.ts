@@ -1,3 +1,4 @@
+import { useTestBrowserSession } from '../../../../test/browser-session';
 import assert from "node:assert/strict";
 import test from "node:test";
 import { pulseRequest, pulseApi, PulseApiError } from "./client";
@@ -6,6 +7,8 @@ import { registryApi } from "./registry";
 import { useConnection } from "../connections/controller";
 import { deferred, draft, inventory, receipt, session } from "../testing/fixtures";
 import type { SessionOwner } from "../shell/session-events";
+
+useTestBrowserSession();
 
 test("structured workflow errors retain status, message, code, and conflict details", async (t) => {
   const original = globalThis.fetch;
@@ -207,4 +210,23 @@ test("publication job failures keep their status and code", async (t) => {
     await assert.rejects(request(), (error) => {
       assert.ok(error instanceof PulseApiError); assert.equal(error.status, 409); assert.equal(error.code, "publication_busy"); return true;
     });
+});
+
+test("application authentication failure leaves the current Tableau session connected", async (t) => {
+  const original = useConnection.getState();
+  t.after(() => useConnection.setState(original, true));
+  useConnection.setState({ session });
+  const events = new EventTarget();
+  const window = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: events });
+  t.after(() => { if (window) Object.defineProperty(globalThis, "window", window); else Reflect.deleteProperty(globalThis, "window"); });
+  events.addEventListener("pulse-session-expired", () => { throw new Error("Application authentication must preserve Tableau"); });
+  t.mock.method(globalThis, "fetch", async (path: string) => path === "/api/browser/bootstrap"
+    ? Response.json({ token: "c".repeat(64) })
+    : Response.json({ code: "application_authentication_required", message: "Reload Pulse." }, {
+      status: 403, headers: { "WWW-Authenticate": "PulseBrowser" },
+    }));
+  await assert.rejects(pulseRequest("/api/pulse/example", "POST", {}), error =>
+    error instanceof PulseApiError && error.code === "application_authentication_required");
+  assert.equal(useConnection.getState().session, session);
 });

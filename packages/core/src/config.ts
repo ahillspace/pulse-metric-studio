@@ -39,6 +39,7 @@ const dataDir = path.resolve(repoRoot, configuredDataDir);
 export const config = {
   port: Number(envStr('PORT', '4620')),
   host: envStr('HOST', '127.0.0.1'),
+  browserDevProxyPort: Number(envStr('PULSE_METRIC_STUDIO_BROWSER_DEV_PROXY_PORT', '0')),
   dataDir,
   dbPath: path.join(dataDir, 'pulse-metric-studio.db'),
   machineKeyPath: path.join(dataDir, 'machine.key'),

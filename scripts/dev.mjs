@@ -49,7 +49,7 @@ export function parseDevArgs(args = []) {
 function spawnNamed(name, command, args) {
   const child = spawn(command, args, {
     cwd: root,
-    env: { ...process.env, FORCE_COLOR: '1' },
+    env: { ...process.env, FORCE_COLOR: '1', ...(name === 'server' ? { PULSE_METRIC_STUDIO_BROWSER_DEV_PROXY_PORT: '4621' } : {}) },
     detached: process.platform !== 'win32',
   });
   child.stdout.on('data', (data) => process.stdout.write(`[${name}] ${data}`));

@@ -1,3 +1,4 @@
+import { useTestBrowserSession } from '../../../../test/browser-session';
 import assert from "node:assert/strict";
 import test from "node:test";
 import type {
@@ -75,6 +76,8 @@ function fixture(
   };
   return createRegistryController(transport, deletion);
 }
+
+useTestBrowserSession();
 
 test("refresh retains known follows until replacement data arrives", async () => {
   const next = deferred<any>();

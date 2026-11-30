@@ -1,4 +1,4 @@
-import { useTestBrowserSession } from '../../../testing/browser-session';
+import { useTestBrowserSession } from '../../../../test/browser-session';
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createRegistryController, useRegistry } from "./controller";

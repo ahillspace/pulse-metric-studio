@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { closeDb, config, clearSession, setSession, type TableauSession } from '@pulse-metric-studio/core';
-import { buildApp } from './app.js';
+import { authenticatedApp } from './testing/authenticated-app.js';
 import { registerPulseRoutes } from '@pulse-metric-studio/pulse';
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-preview-'));
@@ -46,7 +46,7 @@ function provider(overrides: Partial<Record<string, () => Response>> = {}) {
   return requests;
 }
 async function preview(payload: Record<string, unknown> = { context }) {
-  const server = buildApp({ registerPulseRoutes });
+  const server = authenticatedApp({ registerPulseRoutes });
   try { return await server.inject({ method: 'POST', url: '/api/pulse/metrics/metric/preview', payload }); }
   finally { await server.close(); }
 }

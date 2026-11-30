@@ -241,23 +241,8 @@ async function requestCredentialMutation(
   const reconciliation = credentialReconciliationRequest(url, body);
   try {
     return await sendCredentialMutation(fetchImpl, url, method, body);
-  } catch (firstError) {
-    if (firstError instanceof HttpResponseError) {
-      return reconcileRejectedCredentialMutation(fetchImpl, reconciliation, firstError);
-    }
-
-    try {
-      return await sendCredentialMutation(fetchImpl, url, method, body);
-    } catch (reconciliationError) {
-      if (reconciliationError instanceof HttpResponseError) {
-        return reconcileRejectedCredentialMutation(fetchImpl, reconciliation, reconciliationError);
-      }
-      throw new CredentialMutationError(
-        'The server did not confirm whether it saved the connection. The staged OS credential was retained to protect a possible committed connection.',
-        false,
-        { cause: reconciliationError },
-      );
-    }
+  } catch (error) {
+    return reconcileCredentialMutation(fetchImpl, reconciliation, error);
   }
 }
 
@@ -286,12 +271,16 @@ function credentialReconciliationRequest(
   };
 }
 
-async function reconcileRejectedCredentialMutation(
+async function reconcileCredentialMutation(
   fetchImpl: typeof fetch,
   reconciliation: CredentialReconciliationRequest | null,
-  rejection: HttpResponseError,
+  failure: unknown,
 ): Promise<CredentialMutationResponse> {
-  if (!reconciliation) throw confirmedMutationFailure(rejection);
+  const rejection = failure instanceof HttpResponseError && failure.status < 500 ? failure : null;
+  if (!reconciliation) {
+    if (rejection) throw confirmedMutationFailure(rejection);
+    throw new CredentialMutationError('The server did not confirm the credential change. Check the saved connection.', false, { cause: failure });
+  }
 
   try {
     const result = await request<CredentialReconciliationResponse>(
@@ -300,7 +289,8 @@ async function reconcileRejectedCredentialMutation(
       'POST',
       reconciliation,
     );
-    if (result.status === 'not_committed') throw confirmedMutationFailure(rejection);
+    // After a lost response, an outcome read can arrive before the original write.
+    if (result.status === 'not_committed' && rejection) throw confirmedMutationFailure(rejection);
     if (result.status === 'committed') {
       return {
         ok: true,
@@ -319,9 +309,9 @@ async function reconcileRejectedCredentialMutation(
   }
 
   throw new CredentialMutationError(
-    'The server rejected the request but did not prove that the connection remained unchanged. The staged OS credential was retained.',
+    'The server did not confirm whether it saved the connection. The staged OS credential was retained.',
     false,
-    { cause: rejection },
+    { cause: failure },
   );
 }
 
