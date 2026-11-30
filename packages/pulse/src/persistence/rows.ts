@@ -16,6 +16,11 @@ export interface WorkspaceRow {
 export interface PublishRunRow {
   id: string;
   request_hash: string | null;
+  draft_id: string | null;
+  expected_revision: number | null;
+  preview_fingerprint: string | null;
+  stage: 'prepared' | 'preparing' | 'rejected' | 'admitted';
+  rejection: string | null;
   connection_id: string;
   server_url: string | null;
   site_id: string | null;

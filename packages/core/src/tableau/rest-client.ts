@@ -11,7 +11,7 @@ import { getSessionContext, getStoredConnection, isSessionCurrent, type TableauS
 import { parseTableauProviderError, safeTableauProviderCode, type TableauProviderErrorInfo } from './provider-error-info.js';
 import { createTableauCallTrace, observedTableauFetch, finishObservedTableauResponse, captureTableauEventLogger, tableauRetryAfterMs, withTableauRetryReason, type TableauCallTrace } from './telemetry.js';
 import type { TableauThrottleMetadata, TableauThrottleStatus } from '@pulse-metric-studio/shared';
-import { currentTableauMutationJob, TABLEAU_MUTATION_TIMEOUT_MS, type TableauMutationJob, type TableauMutationStopReason } from './mutation-pacing.js';
+import { checkTableauWrite, currentTableauMutationJob, TABLEAU_MUTATION_TIMEOUT_MS, type TableauMutationJob, type TableauMutationStopReason } from './mutation-pacing.js';
 export { parseTableauProviderError, safeTableauProviderCode, type TableauProviderErrorInfo } from './provider-error-info.js';
 
 export interface TableauSession {
@@ -116,16 +116,23 @@ function requestCancelled(): TableauError {
   return new TableauError('Tableau request was cancelled.', 0, '', 'network');
 }
 
+/** A local stop before dispatch, including a resend after a conclusive throttle. */
+export class TableauMutationNotSentError extends TableauError {
+  constructor(message: string) {
+    super(message, 0, '', 'network', undefined, undefined, false);
+  }
+}
+
 /**
  * A write in a mutation job that was not sent because the job stopped. Tableau
  * never processed it: every earlier attempt, if any, was answered with a 429.
  */
-export class TableauMutationStoppedError extends TableauError {
+export class TableauMutationStoppedError extends TableauMutationNotSentError {
   declare readonly sent: false;
   constructor(public readonly reason: TableauMutationStopReason) {
     super(reason === 'time_limit'
       ? 'Not sent because the batch reached its time limit.'
-      : 'Not sent because the batch was cancelled.', 0, '', 'network', undefined, undefined, false);
+      : 'Not sent because the batch was cancelled.');
     this.name = 'TableauMutationStoppedError';
   }
 }
@@ -557,7 +564,7 @@ async function rawFetch(
     }, job ? Infinity : callDeadline, waitSignal, { trace, method: init.method ?? 'GET', path }, { cancelled, held: job ? () => job.throttled() : undefined }).catch((error: unknown) => {
       // A later unsent attempt must not erase the fact this logical call already sent work.
       if (error instanceof TableauThrottleError && trace.attempt > 0 && !error.sent) throw gate.rejection(true, error);
-      if (error instanceof TableauError && !(error instanceof TableauThrottleError) && !(error instanceof TableauMutationStoppedError)) {
+      if (error instanceof TableauError && !(error instanceof TableauThrottleError) && !(error instanceof TableauMutationNotSentError)) {
         Object.defineProperty(error, 'sent', { value: trace.attempt > 0, enumerable: true, configurable: true });
       }
       throw error;
@@ -579,6 +586,7 @@ async function sendOnce(
   permit: GatePermit,
   throttleAttempt: number,
 ): Promise<Response> {
+  if (init.method && !['GET', 'HEAD'].includes(init.method)) checkTableauWrite();
   if (context && (getSessionContext(session) !== context || !isSessionCurrent(session))) {
     throw new TableauError('The Tableau connection changed. Retry from the current connection.', 401, '', 'auth');
   }

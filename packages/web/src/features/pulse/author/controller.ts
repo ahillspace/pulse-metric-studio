@@ -3,6 +3,7 @@ import { create } from "zustand";
 import {
   PulseWorkspaceDocumentV1Schema,
   defaultPulseMetric,
+  isPulseDuplicateDefinition,
   reconcilePulseMetric,
   mergePulseProposal,
   type DatasourceCatalog,
@@ -197,7 +198,7 @@ function publicationLeftUnsent(receipt: PulsePublishReceipt): boolean {
 /** Only confirmed rejections and unsent creations may be reviewed again. */
 export function remainingFields(receipt: PulsePublishReceipt) {
   return new Set(receipt.items.filter(item => item.creationStatus === "not_attempted" ||
-    (item.creationStatus === "not_created" && item.diagnostic?.providerCode !== "409902")).map(item => item.summary.fieldId));
+    (item.creationStatus === "not_created" && !isPulseDuplicateDefinition(item.diagnostic?.status, item.diagnostic?.providerCode))).map(item => item.summary.fieldId));
 }
 
 export function createAuthorController(

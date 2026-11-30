@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   getFieldCatalog,
   getJson,
@@ -8,9 +9,13 @@ import {
   getSessionContext,
   tableauMutationProgress,
   TableauMutationPacer,
+  TableauMutationNotSentError,
+  TableauMutationStoppedError,
+  withTableauWriteCheck,
   type TableauSession,
 } from "@pulse-metric-studio/core";
 import {
+  isPulseDuplicateDefinition,
   reconcilePulseMetric,
   validatePulseDocument,
   type DatasourceCatalog,
@@ -19,6 +24,7 @@ import {
   type PulseDiagnostic,
   type PulseDraftRecord,
   type PulsePublishItemReceipt,
+  type PulsePublicationAttempt,
   type PulsePublishPlan,
   type PulsePublishReceipt,
   type PulseFollowReceipt,
@@ -38,7 +44,6 @@ import {
   batchCreateGroupSubscriptions,
   batchCreateUserSubscriptions,
   SubscriptionBatchInterrupted,
-  type SubscriptionWriteResult,
   createDefinition,
   deleteDefinition,
   resolveDefaultMetricId,
@@ -104,7 +109,11 @@ export const PUBLICATION_STOPPED_STEP = "Not sent: the publication stopped befor
  */
 export type PulsePublicationCommand =
   | { receipt: PulsePublishReceipt }
-  | { session: TableauSession; run(): Promise<PulsePublishReceipt> };
+  | { session: TableauSession; existingJobId: string }
+  | { session: TableauSession; jobId?: string; run(): Promise<PulsePublishReceipt> };
+
+// Session generations start over on process restart. A review belongs to one launch.
+const launchId = randomUUID();
 
 function publishRequestHash(draftId: string, request: PublishPulseDraftRequest): string {
   return fingerprint({
@@ -117,6 +126,21 @@ function publishRequestHash(draftId: string, request: PublishPulseDraftRequest):
 /** Tableau never received this write, so it has no effect to report or undo. */
 function unsent(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && "sent" in error && error.sent === false);
+}
+
+function guardedWrite<T>(check: () => void, work: () => Promise<T>): Promise<T> {
+  return withTableauWriteCheck(() => {
+    try {
+      check();
+    } catch (error) {
+      if (error instanceof PulseApplicationError) throw new TableauMutationNotSentError(error.message);
+      throw error;
+    }
+  }, work);
+}
+
+function definitiveRejection(error: unknown): boolean {
+  return error instanceof TableauError && [400, 401, 403, 404, 422].includes(error.status);
 }
 
 export function digestGroupName(
@@ -162,6 +186,7 @@ function definitionSummary(
 export class PulsePublishService {
   private readonly dependencies: PublishDependencies;
   private readonly undoInFlight = new Set<string>();
+  private readonly resolvedUsers = new WeakMap<object, string>();
   constructor(
     private readonly repository = new PulseRepository(),
     dependencies: Partial<PublishDependencies> = {},
@@ -172,16 +197,22 @@ export class PulsePublishService {
   private async prepare(draftId: string, revision: number) {
     const draft = this.repository.assertRevision(draftId, revision);
     const session = requirePulseOwner(draft.context);
-    const capturedUserId = session.userId;
+    const initialUserId = session.userId;
     const capturedContext = getSessionContext(session);
     const assertOwner = () => {
       requirePulseOwner(draft.context, session);
-      if (session.userId !== capturedUserId || getSessionContext(session) !== capturedContext)
+      if (session.userId !== initialUserId || getSessionContext(session) !== capturedContext)
         throw new PulseApplicationError('tableau_context_changed', 'The Tableau account changed. Review this publication again.', 409);
     };
+    let capturedUserId = this.knownUser(session);
+    if (!capturedUserId && draft.document.followMode !== 'self') {
+      capturedUserId = await this.dependencies.currentUser(session);
+      assertOwner();
+      if (capturedUserId) this.resolvedUsers.set(capturedContext!, capturedUserId);
+    }
     const mode = draft.document.followMode;
-    if (mode === 'self' && !capturedUserId?.trim())
-      throw new PulseApplicationError('tableau_user_unavailable', 'Reconnect to Tableau to identify the account that will follow these metrics.', 401);
+    if (!capturedUserId?.trim())
+      throw new PulseApplicationError('tableau_user_unavailable', 'Reconnect to Tableau to identify the publishing account.', 401);
     const selfRecipient: PulseSelfRecipient | undefined = mode === 'self' ? { id: capturedUserId, ...(session.userName ? { name: session.userName } : {}) } : undefined;
     const catalog = await this.dependencies.catalog(
       session,
@@ -233,7 +264,7 @@ export class PulsePublishService {
       context: draft.context,
       payloads,
       followMode: mode,
-      authenticatedOwner: { connectionId: capturedContext?.connectionId, serverUrl: session.serverUrl, siteId: session.siteId, userId: capturedUserId, sessionGeneration: capturedContext?.generation },
+      authenticatedOwner: { connectionId: capturedContext?.connectionId, serverUrl: session.serverUrl, siteId: session.siteId, userId: capturedUserId, sessionGeneration: capturedContext?.generation, launchId },
       selfTarget: selfRecipient?.id,
       audience: draft.document.digestAudience,
     });
@@ -249,33 +280,79 @@ export class PulsePublishService {
       ...(selfRecipient ? { selfRecipient } : {}),
       issues: uniqueIssues,
     };
-    return { draft, session, payloads, plan, assertGroupAccess, assertOwner };
+    return { draft, session, userId: capturedUserId, payloads, plan, assertGroupAccess, assertOwner };
   }
   async preview(draftId: string, revision: number): Promise<PulsePublishPlan> {
     return (await this.prepare(draftId, revision)).plan;
   }
 
-  /**
-   * Admits a publication. A repeated command answers with its receipt; a new
-   * one needs its owning connection and runs as a Tableau mutation job.
-   */
-  publish(
-    draftId: string,
-    request: PublishPulseDraftRequest,
-  ): PulsePublicationCommand {
-    const requestHash = publishRequestHash(draftId, request);
-    if (this.repository.findReceipt(request.commandId))
-      return { receipt: this.duplicate(request.commandId, requestHash) };
+  private knownUser(session: TableauSession): string {
+    return session.userId || this.resolvedUsers.get(getSessionContext(session)!) || '';
+  }
+  private actor(draft: PulseDraftRecord): { session: TableauSession; user: string } {
+    const session = requirePulseOwner(draft.context);
+    const user = this.knownUser(session);
+    if (!user) throw new PulseApplicationError('tableau_user_unavailable', 'Reconnect to identify the publishing account.', 401);
+    return { session, user };
+  }
+  attempt(draftId: string, commandId?: string): PulsePublicationAttempt | null {
+    const { user } = this.actor(this.repository.getDraft(draftId));
+    return this.repository.publicationAttempt(draftId, user, commandId);
+  }
+  /** First handshake commits the reviewed identity, without starting a job or contacting Tableau. */
+  prepareAttempt(draftId: string, request: PublishPulseDraftRequest): PulsePublicationAttempt {
+    const draft = this.repository.getDraft(draftId);
+    const { user } = this.actor(draft);
+    const hash = publishRequestHash(draftId, request);
+    const stage = this.repository.commandStage(request.commandId, hash);
+    if (!stage) this.repository.prepareCommand(draft, user, request, hash);
+    const attempt = this.repository.publicationAttempt(draftId, user, request.commandId);
+    if (!attempt) throw new PulseApplicationError('publish_command_unavailable', 'This command has been retired or belongs to a different account.', 409);
+    return attempt;
+  }
+  abandon(draftId: string, request: PublishPulseDraftRequest): PulsePublicationAttempt {
+    const { user } = this.actor(this.repository.getDraft(draftId));
+    const hash = publishRequestHash(draftId, request);
+    const stage = this.repository.commandStage(request.commandId, hash);
+    const message = 'This publication command is retired. Review a new plan before publishing.';
+    if (!stage || stage === 'retired') {
+      if (!stage) this.repository.retireCommand(request.commandId, hash);
+      return { draftId, request, state: 'rejected', message };
+    }
+    const attempt = this.repository.publicationAttempt(draftId, user, request.commandId);
+    if (!attempt) throw new PulseApplicationError('publish_command_unavailable', 'This publication belongs to a different account.', 409);
+    if (attempt.state !== 'prepared') return attempt;
+    this.repository.rejectCommand(request.commandId, message);
+    return { ...attempt, state: 'rejected', message };
+  }
+  publish(draftId: string, request: PublishPulseDraftRequest): PulsePublicationCommand {
+    const id = request.commandId;
+    const stage = this.repository.commandStage(id, publishRequestHash(draftId, request));
+    // Historical replay is read-only. It works offline and after draft deletion.
+    if (stage === 'admitted') return { receipt: this.repository.getReceipt(id) };
+    if (stage === 'retired') throw new PulseApplicationError('publish_command_retired', 'This publication was cleared and cannot be repeated.', 409);
+    const attempt = this.prepareAttempt(draftId, request);
     const session = requirePulseOwner(this.repository.getDraft(draftId).context);
-    return { session, run: () => this.execute(draftId, request, requestHash) };
+    if (attempt.state === 'preparing' && attempt.jobId) return { session, existingJobId: attempt.jobId };
+    if (attempt.state !== 'prepared') throw new PulseApplicationError('publish_command_rejected', attempt.message ?? 'Review a new plan before publishing.', 409);
+    this.repository.startCommand(id);
+    activePublishRuns.add(id);
+    return { session, jobId: id, run: async () => {
+      try {
+        await this.execute(draftId, request);
+      } catch (error) {
+        // Conditional update: after admission the receipt and its write-ahead evidence win.
+        this.repository.rejectCommand(id, error instanceof PulseApplicationError ? error.message : 'Publication preparation failed. Review again.');
+        throw error;
+      } finally {
+        activePublishRuns.delete(id);
+      }
+      return this.repository.getReceipt(id);
+    } };
   }
 
-  private async execute(
-    draftId: string,
-    request: PublishPulseDraftRequest,
-    requestHash: string,
-  ): Promise<PulsePublishReceipt> {
-    const { draft, session, payloads, plan, assertGroupAccess, assertOwner } = await this.prepare(
+  private async execute(draftId: string, request: PublishPulseDraftRequest): Promise<void> {
+    const { draft, session, userId, payloads, plan, assertGroupAccess, assertOwner } = await this.prepare(
       draftId,
       request.expectedRevision,
     );
@@ -293,9 +370,6 @@ export class PulsePublishService {
         "The reviewed publication changed. Review a new preview before publishing.",
         409,
       );
-    // No await occurs between this second identity check and transactional admission.
-    if (this.repository.findReceipt(request.commandId))
-      return this.duplicate(request.commandId, requestHash);
     const items: PulsePublishItemReceipt[] = plan.metrics.map(
       ({ name, description: _description, ...summary }, itemIndex) => ({
         itemIndex,
@@ -315,26 +389,24 @@ export class PulsePublishService {
     assertGroupAccess();
     this.repository.admit({
       id: request.commandId,
-      requestHash,
-      context: draft.context,
-      datasourceName: draft.datasourceName,
-      userId: session.userId,
       digestAudience: plan.digestAudience,
       siteContentUrl: session.siteContentUrl,
       items,
       follow,
     });
-    activePublishRuns.add(request.commandId);
-    // The job reports one step per metric created and one per follow requested.
-    tableauMutationProgress.total(items.length + follow.subscriptions.length);
-    // Creates, the digest group, and its membership share one pacer, so they
-    // reach Tableau as one paced sequence of writes.
-    const pacer = new TableauMutationPacer();
-    let authenticationFailed = false;
-    // Set once a write was never sent: the publication sends nothing after it.
-    let stopped = false;
-    let subscriptionsSettled = false;
-    try {
+    await guardedWrite(() => {
+      assertGroupAccess();
+      this.repository.checkRevision(draftId, request.expectedRevision);
+    }, async () => {
+      // The job reports one step per metric created and one per follow requested.
+      tableauMutationProgress.total(items.length + follow.subscriptions.length);
+      // Creates, the digest group, and its membership share one pacer, so they
+      // reach Tableau as one paced sequence of writes.
+      const pacer = new TableauMutationPacer();
+      let authenticationFailed = false;
+      // Set once a write was never sent: the publication sends nothing after it.
+      let stopped = false;
+      let subscriptionsSettled = false;
       for (const item of items) {
         if (stopped || authenticationFailed) {
           if (stopped) {
@@ -357,13 +429,13 @@ export class PulsePublishService {
           if (unsent(error)) {
             stopped = true;
             item.creationStatus = "not_attempted";
-            item.diagnostic = { message: PUBLICATION_STOPPED_METRIC };
+            item.diagnostic = { message: error instanceof TableauMutationNotSentError && !(error instanceof TableauMutationStoppedError) ? error.message : PUBLICATION_STOPPED_METRIC };
           } else {
             item.diagnostic = diagnostic(error, 'publish', session);
             // Only definitive validation/auth/permission rejection establishes no creation.
             if (
               error instanceof TableauError &&
-              [400, 401, 403, 422].includes(error.status)
+              ([400, 401, 403, 422].includes(error.status) || isPulseDuplicateDefinition(error.status, item.diagnostic.providerCode))
             )
               item.creationStatus = "not_created";
             authenticationFailed = error instanceof TableauError && error.kind === "auth";
@@ -415,7 +487,7 @@ export class PulsePublishService {
         follow.mode === 'group' &&
         items.some((item) => item.creationStatus === "created")
       ) {
-        assertOwner();
+        assertGroupAccess();
         const name = digestGroupName(
           draft.datasourceName,
           draft.document.digestAudience,
@@ -428,7 +500,7 @@ export class PulsePublishService {
         } catch (error) {
           stopped = unsent(error);
           follow.group = {
-            status: stopped ? "not_attempted" : "unknown",
+            status: stopped ? "not_attempted" : definitiveRejection(error) ? "failed" : "unknown",
             name,
             error: stopped ? PUBLICATION_STOPPED_STEP : pulseOperationErrorMessage(error, 'group', [session.token]),
           };
@@ -444,15 +516,7 @@ export class PulsePublishService {
           assertOwner();
           follow.membership = { status: "unknown" };
           this.repository.saveFollow(request.commandId, follow);
-          let membershipRequested = false;
           try {
-            const userId =
-              session.userId || (await this.dependencies.currentUser(session));
-            if (!userId)
-              throw new Error(
-                "Publishing user could not be resolved. Group membership was not requested.",
-              );
-            membershipRequested = true;
             await pacer.send(() => this.dependencies.addMember(session, group.id, userId));
             follow.membership = { status: "created" };
           } catch (error) {
@@ -462,7 +526,7 @@ export class PulsePublishService {
             follow.membership = stopped
               ? { status: "not_attempted", error: PUBLICATION_STOPPED_STEP }
               : {
-                  status: membershipRequested ? "unknown" : "failed",
+                  status: definitiveRejection(error) ? "failed" : "unknown",
                   error: pulseOperationErrorMessage(error, 'membership', [session.token]),
                 };
           }
@@ -484,16 +548,12 @@ export class PulsePublishService {
       }
       if (!subscriptionsSettled) tableauMutationProgress.completed(follow.subscriptions.length);
       this.repository.finish(request.commandId);
-    } finally {
-      activePublishRuns.delete(request.commandId);
-    }
-    return this.repository.getReceipt(request.commandId);
+    });
   }
 
   /**
-   * Follows every confirmed metric with one subscription batch. Each follow is
-   * recorded as unknown before the batch is sent, then settled from its result.
-   * The batch reports progress for the follows it sends; this reports the rest.
+   * Tableau accepts the followers for one metric per request. Checkpoint that
+   * unit before and after its write. The job's pacer spans all these calls.
    */
   private async subscribeConfirmedMetrics(
     session: TableauSession,
@@ -503,7 +563,6 @@ export class PulsePublishService {
     target: { kind: 'USER' | 'GROUP'; id: string },
     assertOwner: () => void,
   ): Promise<{ authenticationFailed: boolean; stopped: boolean }> {
-    const pending: PulseFollowReceipt['subscriptions'] = [];
     for (const subscription of follow.subscriptions) {
       const item = items[subscription.itemIndex]!;
       if (item.creationStatus !== 'created' || !item.metricId) {
@@ -511,68 +570,41 @@ export class PulsePublishService {
         subscription.error = item.resolutionStatus === 'failed' && item.diagnostic?.message
           ? `Default metric confirmation failed: ${item.diagnostic.message}`
           : 'No confirmed default metric is available.';
+        this.repository.saveFollow(commandId, follow);
         tableauMutationProgress.completed();
         continue;
       }
+      assertOwner();
       subscription.metricId = item.metricId;
-      pending.push(subscription);
-    }
-    this.repository.saveFollow(commandId, follow);
-    if (!pending.length) return { authenticationFailed: false, stopped: false };
-    assertOwner();
-    for (const subscription of pending) subscription.status = 'unknown';
-    this.repository.saveFollow(commandId, follow);
-    const settle = (subscription: PulseFollowReceipt['subscriptions'][number], result: SubscriptionWriteResult | undefined) => {
-      subscription.status = result?.ok ? result.alreadyExists ? 'reused' : 'created' : result?.unknown ? 'unknown' : result ? 'failed' : 'unknown';
-      if (result?.error) subscription.error = sanitizeProviderMessage(result.error);
-    };
-    try {
-      const results = target.kind === 'USER'
-        ? await this.dependencies.subscribeUser(session, pending.map((subscription) => ({ metricId: subscription.metricId!, userId: target.id })))
-        : await this.dependencies.subscribe(session, pending.map((subscription) => ({ metricId: subscription.metricId!, groupId: target.id })));
-      const byMetric = new Map(results.map((result) => [result.metricId, result]));
-      for (const subscription of pending) settle(subscription, byMetric.get(subscription.metricId!));
+      subscription.status = 'unknown';
       this.repository.saveFollow(commandId, follow);
-      return { authenticationFailed: false, stopped: false };
-    } catch (error) {
-      const interrupted = error instanceof SubscriptionBatchInterrupted ? error : undefined;
-      const completed = new Map((interrupted?.completed ?? []).map((result) => [result.metricId, result]));
-      // A batch that did not interrupt itself reports nothing, so its follows all failed together.
-      const failed = new Set(interrupted ? interrupted.failedTargets.map((entry) => entry.metricId) : pending.map((subscription) => subscription.metricId!));
-      const confirmation = interrupted?.phase === 'confirmation';
-      // A follow Tableau confirmed before a conflict check stopped was sent, even if the check was not.
-      const notSent = !confirmation && unsent(error);
-      const authenticationFailed = error instanceof TableauError && error.kind === 'auth';
-      const message = pulseOperationErrorMessage(error, 'follow', [session.token]);
-      for (const subscription of pending) {
-        const result = completed.get(subscription.metricId!);
-        if (result) settle(subscription, result);
-        else if (failed.has(subscription.metricId!)) {
-          subscription.status = notSent
-            ? 'not_attempted'
-            : error instanceof TableauError && !confirmation && (authenticationFailed || [400, 403, 404, 422].includes(error.status))
-              ? 'failed'
-              : 'unknown';
-          subscription.error = message;
-        } else {
-          // The batch stops at its first interruption, so Tableau never received these.
-          subscription.status = 'not_attempted';
-          if (notSent) subscription.error = PUBLICATION_STOPPED_FOLLOW;
-        }
+      try {
+        const results = target.kind === 'USER'
+          ? await this.dependencies.subscribeUser(session, [{ metricId: item.metricId, userId: target.id }])
+          : await this.dependencies.subscribe(session, [{ metricId: item.metricId, groupId: target.id }]);
+        const result = results.find(row => row.metricId === item.metricId && row.targetId === target.id);
+        subscription.status = result?.ok ? result.alreadyExists ? 'reused' : 'created' : result && !result.unknown ? 'failed' : 'unknown';
+        if (result?.error) subscription.error = sanitizeProviderMessage(result.error);
+      } catch (error) {
+        const confirmation = error instanceof SubscriptionBatchInterrupted && error.phase === 'confirmation';
+        const stopped = !confirmation && unsent(error);
+        const authenticationFailed = error instanceof TableauError && error.kind === 'auth';
+        subscription.status = stopped ? 'not_attempted' : !confirmation && (authenticationFailed || definitiveRejection(error)) ? 'failed' : 'unknown';
+        subscription.error = pulseOperationErrorMessage(error, 'follow', [session.token]);
+        this.repository.saveFollow(commandId, follow);
+        tableauMutationProgress.completed(follow.subscriptions.length - subscription.itemIndex);
+        return { authenticationFailed, stopped };
       }
       this.repository.saveFollow(commandId, follow);
-      tableauMutationProgress.completed(pending.length - (interrupted ? interrupted.completed.length : 0));
-      return { authenticationFailed, stopped: notSent };
     }
+    return { authenticationFailed: false, stopped: false };
   }
-  private duplicate(id: string, hash: string): PulsePublishReceipt {
-    if (this.repository.requestHash(id) !== hash)
-      throw new PulseApplicationError(
-        "publish_command_conflict",
-        "This command ID belongs to a different publication request.",
-        409,
-      );
-    return this.repository.getReceipt(id);
+  private receiptActor(id: string, context: NonNullable<PulsePublishReceipt['context']>, captured?: TableauSession): TableauSession {
+    const session = requirePulseOwner(context, captured);
+    const user = this.knownUser(session);
+    if (!user || user !== this.repository.publicationUser(id))
+      throw new PulseApplicationError('tableau_context_changed', 'Reconnect as the publishing account to change this publication.', 409);
+    return session;
   }
   /** Claims a receipt for one operation, or refuses while another is running. */
   private claim(id: string): void {
@@ -607,7 +639,7 @@ export class PulsePublishService {
       );
     const context = receipt.context;
     const groupId = group.id;
-    const session = requirePulseOwner(context);
+    const session = this.receiptActor(id, context);
     this.claim(id);
     if (group.deletion?.status === "deleted") {
       this.undoInFlight.delete(id);
@@ -621,8 +653,7 @@ export class PulsePublishService {
         group.deletion = { status: "unknown" };
         this.repository.saveFollow(id, receipt.follow);
         try {
-          requirePulseOwner(context, session);
-          await this.dependencies.deleteGroup(session, groupId);
+          await guardedWrite(() => this.receiptActor(id, context, session), () => this.dependencies.deleteGroup(session, groupId));
           group.deletion = { status: "deleted" };
         } catch (error) {
           if (unsent(error)) {
@@ -660,7 +691,7 @@ export class PulsePublishService {
         409,
       );
     const context = receipt.context;
-    const session = requirePulseOwner(context);
+    const session = this.receiptActor(id, context);
     this.claim(id);
     return { session, run: async () => {
       try {
@@ -678,7 +709,7 @@ export class PulsePublishService {
           item.undoStatus = "unknown";
           this.repository.saveItem(id, item);
           try {
-            await pacer.send(() => this.dependencies.deleteDefinition(session, item.definitionId!));
+            await guardedWrite(() => this.receiptActor(id, context, session), () => pacer.send(() => this.dependencies.deleteDefinition(session, item.definitionId!)));
             item.undoStatus = "deleted";
             item.undoDiagnostic = null;
           } catch (error) {

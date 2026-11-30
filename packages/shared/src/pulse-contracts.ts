@@ -249,6 +249,15 @@ export const PulsePublishReceiptSchema = z.object({
   undoEligible: z.boolean(),
 });
 export type PulsePublishReceipt = z.infer<typeof PulsePublishReceiptSchema>;
+export const PulsePublicationAttemptSchema = z.object({
+  draftId: id,
+  request: PublishPulseDraftRequestSchema,
+  state: z.enum(['prepared', 'preparing', 'rejected', 'admitted']),
+  jobId: z.string().optional(),
+  message: z.string().optional(),
+  receipt: PulsePublishReceiptSchema.optional(),
+});
+export type PulsePublicationAttempt = z.infer<typeof PulsePublicationAttemptSchema>;
 export const PulseAuthorProposalRequestSchema = z.object({
   baseRevision: z.number().int().positive(),
   message: z.string().trim().min(1).max(PULSE_TEXT_LIMITS.conversation),

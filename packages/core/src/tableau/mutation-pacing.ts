@@ -48,7 +48,7 @@ export interface TableauMutationJob {
 /** Writes sent since the last pause, in one pacing sequence. */
 interface PacingSequence { sinceLastPause: number }
 
-interface RunningJob { readonly job: TableauMutationJob; readonly pacing: PacingSequence }
+interface RunningJob { readonly job: TableauMutationJob; readonly pacing: PacingSequence; readonly beforeWrite?: () => void }
 
 const jobs = new AsyncLocalStorage<RunningJob>();
 
@@ -63,6 +63,16 @@ export function runTableauMutationJob<T>(job: TableauMutationJob, work: () => Pr
 
 export function currentTableauMutationJob(): TableauMutationJob | undefined {
   return jobs.getStore()?.job;
+}
+
+/** Recheck publication-specific authorization after the shared gate releases a write. */
+export function withTableauWriteCheck<T>(beforeWrite: () => void, work: () => Promise<T>): Promise<T> {
+  const running = jobs.getStore();
+  return running ? jobs.run({ ...running, beforeWrite }, work) : work();
+}
+
+export function checkTableauWrite(): void {
+  jobs.getStore()?.beforeWrite?.();
 }
 
 /** Progress reports for the current job; outside a job they do nothing. */

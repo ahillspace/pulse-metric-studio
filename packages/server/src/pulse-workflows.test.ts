@@ -22,7 +22,7 @@ import {
 } from "@pulse-metric-studio/shared";
 import { registerPulseRoutes } from "@pulse-metric-studio/pulse";
 import { getPulseInventorySnapshot } from "@pulse-metric-studio/pulse/dist/application/inventory-snapshots.js";
-import { buildApp } from "./app.js";
+import { authenticatedApp } from './testing/authenticated-app.js';
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pulse-workflows-"));
 config.dataDir = directory;
@@ -81,7 +81,7 @@ after(() => {
   fs.rmSync(directory, { recursive: true, force: true });
 });
 function app(deps: Parameters<typeof registerPulseRoutes>[1] = {}) {
-  return buildApp({
+  return authenticatedApp({
     registerPulseRoutes: (server) =>
       registerPulseRoutes(server, { catalog: async () => catalog, ...deps, publish: { groupCreationAccess: () => ({ state: 'allowed', reasonCode: 'fixture', message: 'Fixture group access.' }), ...deps.publish } }),
   });
@@ -331,7 +331,7 @@ test("new publication commands recreate deleted definitions and resolve missing 
       200,
     );
     assert.equal(creations, 2);
-    assert.equal(resolvedUsers, 2);
+    assert.equal(resolvedUsers, 1, "The review identifies the publishing account once per authenticated session.");
     assert.deepEqual(members, ["resolved-user", "resolved-user"]);
     assert.equal(names.length, 2);
     assert.equal(names[0], "pmStudio - Orders -   Sales / Leadership!!!  ");
