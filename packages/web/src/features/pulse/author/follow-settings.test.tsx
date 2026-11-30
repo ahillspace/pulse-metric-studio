@@ -209,7 +209,7 @@ test("publication review shows throttled progress with Cancel while publishing, 
   Object.defineProperty(globalThis, "document", { value: { getElementById: () => null }, configurable: true });
   t.after(() => { Reflect.deleteProperty(globalThis, "document"); });
   const render = (patch: Partial<typeof entry>) => {
-    useAuthor.setState({ entries: { a: { ...entry, previewSequence: entry.sequence, preview, publishBusy: true, publishCommandId: "receipt", ...patch } } });
+    useAuthor.setState({ entries: { a: { ...entry, previewSequence: entry.sequence, preview, publishBusy: true, pendingPublication: { commandId: "receipt", expectedRevision: 1, previewFingerprint: "reviewed" }, ...patch } } });
     return renderToStaticMarkup(<PublishSection visible onActivity={() => {}} />).replace(/<[^>]+>/g, " ");
   };
   const unlimited = render({ publishJob: job });
@@ -223,7 +223,7 @@ test("publication review shows throttled progress with Cancel while publishing, 
   const stopped = receipt();
   stopped.items.push({ ...stopped.items[0], itemIndex: 1, name: "Profit", creationStatus: "not_attempted", diagnostic: { message: "Not sent: the publication stopped before this metric." } });
   stopped.unattemptedCount = 1;
-  const result = render({ preview: null, publishBusy: false, publishCommandId: null, publishJob: null, receipt: stopped,
+  const result = render({ preview: null, publishBusy: false, pendingPublication: null, receiptOpen: true, publishJob: null, receipt: stopped,
     publishNotice: "The publication was cancelled. Created metrics stay published; the rest were not sent." });
   assert.match(result, /The publication was cancelled\. Created metrics stay published; the rest were not sent\./);
   assert.match(result, /1 not sent/);

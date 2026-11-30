@@ -8,6 +8,7 @@ import {
   type PulseDraftListQuery,
   PulseAuthorProposalSchema,
   PulsePublishPlanSchema,
+  PulsePublicationAttemptSchema,
   PulsePublishReceiptSchema,
   PulseDeletePlanSchema,
   PulseDeleteResultSchema,
@@ -18,9 +19,9 @@ import {
   type ExecutePulseDeleteRequest,
   type PulseWorkspaceDocumentV1,
 } from "@pulse-metric-studio/shared";
-import { captureSessionOwner, notifySessionExpired, type SessionOwner } from "../shell/session-events";
+import { captureSessionOwner, notifySessionExpired, ownedPulseUrl, type SessionOwner } from "../shell/session-events";
 import { desktopFetch } from "../../../desktop-transport";
-import { cancelMutationJob, mutationJobRequest, type MutationJobObserver } from "./mutation-jobs";
+import { cancelMutationJob, mutationJobRequest, readMutationJob, type MutationJobResult, type MutationJobObserver } from "./mutation-jobs";
 
 export class PulseApiError extends Error {
   constructor(
@@ -105,14 +106,33 @@ function listUrl(
  * Sends a publication change that runs as a Tableau mutation job and answers
  * with its receipt once the job finishes.
  */
-async function receiptJobRequest(path: string, body: unknown, observe?: MutationJobObserver) {
+async function receiptJobRequest(path: string, body: unknown, observe?: MutationJobObserver, receiptId?: string) {
   const owner = captureSessionOwner();
-  const result = await mutationJobRequest(path, body, null, observe);
+  const result = await mutationJobRequest(path, body, owner, observe);
+  if (receiptId && result.status === 404 && pulseResponseError(result.status, result.data).code === "job_not_found")
+    return readReceipt(receiptId);
+  return receiptFromJob(result, owner);
+}
+
+function receiptFromJob(result: MutationJobResult, owner: SessionOwner | null) {
   if (!result.ok) {
     if (result.status === 401) notifySessionExpired(owner);
     throw pulseResponseError(result.status, result.data);
   }
   return PulsePublishReceiptSchema.parse(result.data);
+}
+
+function attemptUrl(id: string, owner: SessionOwner, commandId?: string, abandon = false) {
+  const prefix = `/api/pulse/drafts/${encodeURIComponent(id)}/publication-attempt`;
+  return ownedPulseUrl(commandId ? `${prefix}/${encodeURIComponent(commandId)}${abandon ? "/abandon" : ""}` : prefix, owner);
+}
+
+const attemptResponse = (body: unknown) => PulsePublicationAttemptSchema.nullable().parse(
+  (body as { attempt?: unknown } | null)?.attempt,
+);
+
+async function readReceipt(id: string) {
+  return PulsePublishReceiptSchema.parse(await pulseRequest(`/api/pulse/receipts/${encodeURIComponent(id)}`));
 }
 
 export const pulseApi = {
@@ -162,20 +182,25 @@ export const pulseApi = {
         { expectedRevision },
       ),
     ),
+  preparePublication: async (id: string, input: PublishPulseDraftRequest, owner: SessionOwner) =>
+    attemptResponse(await pulseRequest(attemptUrl(id, owner), "POST", input)),
+  readPublication: async (id: string, owner: SessionOwner, commandId?: string) =>
+    attemptResponse(await pulseRequest(attemptUrl(id, owner, commandId))),
+  abandonPublication: async (id: string, input: PublishPulseDraftRequest, owner: SessionOwner) =>
+    attemptResponse(await pulseRequest(attemptUrl(id, owner, input.commandId, true), "POST", input)),
+  watchPublication: async (jobId: string, owner: SessionOwner, observe: MutationJobObserver) =>
+    receiptFromJob(await readMutationJob(jobId, owner, observe), owner),
   publish: (id: string, input: PublishPulseDraftRequest, observe?: MutationJobObserver) =>
     receiptJobRequest(`/api/pulse/drafts/${encodeURIComponent(id)}/publish`, input, observe),
   listReceipts: async (query: Partial<PulseListQuery> = {}) =>
     PulseReceiptPageSchema.parse(
       await pulseRequest(listUrl("receipts", query)),
     ),
-  readReceipt: async (id: string) =>
-    PulsePublishReceiptSchema.parse(
-      await pulseRequest(`/api/pulse/receipts/${encodeURIComponent(id)}`),
-    ),
+  readReceipt,
   undo: (id: string, observe?: MutationJobObserver) =>
-    receiptJobRequest(`/api/pulse/receipts/${encodeURIComponent(id)}/undo`, {}, observe),
+    receiptJobRequest(`/api/pulse/receipts/${encodeURIComponent(id)}/undo`, {}, observe, id),
   deletePublicationGroup: (id: string, groupId: string, observe?: MutationJobObserver) =>
-    receiptJobRequest(`/api/pulse/receipts/${encodeURIComponent(id)}/delete-group`, { groupId }, observe),
+    receiptJobRequest(`/api/pulse/receipts/${encodeURIComponent(id)}/delete-group`, { groupId }, observe, id),
   /** Stops sending a running publication job's remaining writes. */
   cancelJob: (id: string, owner: SessionOwner | null = captureSessionOwner()) => cancelMutationJob(id, owner),
   previewDelete: async (input: PreparePulseDeleteRequest) =>

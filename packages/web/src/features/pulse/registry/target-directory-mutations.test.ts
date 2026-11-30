@@ -1,3 +1,4 @@
+import { useTestBrowserSession } from '../../../testing/browser-session';
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createRegistryController, useRegistry } from "./controller";
@@ -8,7 +9,7 @@ import { unavailableFollowState } from "../follow-state";
 import { catalog, deferred, draft, inventory, receipt, session } from "../testing/fixtures";
 import { registryApi, type RegistryApi } from "../api/registry";
 import { pulseApi } from "../api/client";
-import type { PulsePublishReceipt } from "@pulse-metric-studio/shared";
+import type { PublishPulseDraftRequest, PulsePublishReceipt } from "@pulse-metric-studio/shared";
 import type { SessionOwner } from "../shell/session-events";
 
 function fixture(first?: ReturnType<RegistryApi["followTargets"]>) {
@@ -33,14 +34,16 @@ function fixture(first?: ReturnType<RegistryApi["followTargets"]>) {
   };
   return { registry, changed, get reads() { return reads; }, setNames(next: string[]) { names = next; } };
 }
-function authorFixture(changed: ReturnType<typeof fixture>["changed"], publish: () => Promise<PulsePublishReceipt>, groupFollow = true) {
+function authorFixture(changed: ReturnType<typeof fixture>["changed"], publish: () => Promise<PulsePublishReceipt>, groupFollow = true, owner = session) {
   const record = draft();
   return createAuthorController({
     readDraft: async () => record,
     preview: async (_id: string, revision: number) => ({ draftId: record.id, revision, context: record.context, datasourceName: "A",
       previewFingerprint: "reviewed", metrics: [{ ...receipt().items[0].summary, name: "Revenue", description: "" }], digestAudience: "Audience", followMode: groupFollow ? "group" : "none", issues: [] }),
+    preparePublication: async (draftId: string, request: PublishPulseDraftRequest) => ({ draftId, request, state: "prepared" }),
+    readPublication: async () => null,
     publish,
-  } as any, async () => ({ catalog: catalog() }), () => session, () => {}, 60_000, changed);
+  } as any, async () => ({ catalog: catalog() }), () => owner, () => {}, 60_000, changed);
 }
 
 for (const outcome of ["created", "unknown", "lost", "reused", "skipped"] as const) {
@@ -88,6 +91,8 @@ for (const outcome of ["deleted", "unknown", "lost"] as const) {
     assert.equal(reopened.targets.length, 0);
   });
 }
+
+useTestBrowserSession();
 
 test("a pending directory read cannot repopulate after the actual publication callback", async (t) => {
   const old = deferred<Awaited<ReturnType<RegistryApi["followTargets"]>>>();
@@ -152,7 +157,8 @@ test("the actual application Author and Activity wiring invalidates directory ch
     groupContextUnavailable: false, groupFollowerIdsByMetricId: {}, userFollowerIdsByMetricId: {}, availabilityByMetricId: {} }));
   await useRegistry.getState().loadTargets();
   const published = receipt(); published.follow.group = { status: "created", id: "new-group" };
-  const local = authorFixture(() => {}, async () => published);
+  const local = authorFixture(() => {}, async () => published, true, owner);
+  t.mock.method(pulseApi, "preparePublication", async (draftId: string, request: PublishPulseDraftRequest) => ({ draftId, request, state: "prepared" }));
   t.after(() => local.getState().dispose());
   await local.getState().openDraft("a"); await local.getState().reviewPublication();
   useAuthor.setState({ activeId: "a", entries: local.getState().entries });

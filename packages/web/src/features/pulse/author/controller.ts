@@ -12,6 +12,8 @@ import {
   type PulseDraftSummary,
   type PulseMetricDraft,
   type PulsePublishPlan,
+  type PulsePublicationAttempt,
+  type PublishPulseDraftRequest,
   type PulsePublishReceipt,
   type PulseWorkspaceDocumentV1,
 } from "@pulse-metric-studio/shared";
@@ -52,7 +54,9 @@ export interface DraftEditor {
   previewBusy: boolean;
   publishBusy: boolean;
   publishError: string | null;
-  publishCommandId: string | null;
+  pendingPublication: PublishPulseDraftRequest | null;
+  publicationOwner: string | null;
+  receiptOpen: boolean;
   /** The running publication, once the server reports it as a job. */
   publishJob: MutationJobProgress | null;
   /** What a stopped publication left unsent, shown with its receipt. */
@@ -68,6 +72,10 @@ type AuthorTransport = Pick<
   | "deleteDraft"
   | "propose"
   | "preview"
+  | "preparePublication"
+  | "readPublication"
+  | "abandonPublication"
+  | "watchPublication"
   | "publish"
   | "cancelJob"
 >;
@@ -102,6 +110,9 @@ interface AuthorState {
   /** Clears the conversation and any unreviewed proposal; metric settings are untouched. */
   clearChat: () => void;
   reviewPublication: () => Promise<void>;
+  reviewRemaining: () => Promise<void>;
+  checkPublication: (id?: string, abandon?: boolean) => Promise<void>;
+  showReceipt: () => void;
   closePreview: () => void;
   publishReviewed: () => Promise<void>;
   /** Stops sending the active draft's running publication; created metrics stay published. */
@@ -166,7 +177,9 @@ function editor(record: PulseDraftRecord): DraftEditor {
     previewBusy: false,
     publishBusy: false,
     publishError: null,
-    publishCommandId: null,
+    pendingPublication: null,
+    publicationOwner: null,
+    receiptOpen: false,
     publishJob: null,
     publishNotice: null,
     receipt: null,
@@ -179,6 +192,12 @@ function publicationLeftUnsent(receipt: PulsePublishReceipt): boolean {
   return receipt.unattemptedCount > 0 ||
     follow.subscriptions.some((row) => row.status === "not_attempted") ||
     (follow.mode === "group" && (follow.group.status === "not_attempted" || follow.membership.status === "not_attempted"));
+}
+
+/** Only confirmed rejections and unsent creations may be reviewed again. */
+export function remainingFields(receipt: PulsePublishReceipt) {
+  return new Set(receipt.items.filter(item => item.creationStatus === "not_attempted" ||
+    (item.creationStatus === "not_created" && item.diagnostic?.providerCode !== "409902")).map(item => item.summary.fieldId));
 }
 
 export function createAuthorController(
@@ -195,6 +214,7 @@ export function createAuthorController(
   const catalogRequests = new Map<string, number>();
   const proposalRequests = new Map<string, number>();
   let navigation = 0;
+  let disposed = false;
   let listRequest = 0;
   let closeAttempt = 0;
   /** Each draft publishes on its own, so each follows its own publication job. */
@@ -249,6 +269,31 @@ export function createAuthorController(
         throw new Error(
           "Connect to this draft's Tableau connection and site to continue.",
         );
+    };
+    const publicationView = (id: string, owner: SessionOwner) => {
+      const key = sessionOwnerKey(owner);
+      const current = () => !disposed && sessionOwnerKey(session()) === key && get().entries[id]?.publicationOwner === key;
+      const job = publication(id).begin({ owner, total: null, current, read: () => get().entries[id]?.publishJob ?? null,
+        write: (publishJob) => update(id, { publishJob }) });
+      return { current, job };
+    };
+    const receiptResult = (id: string, request: PublishPulseDraftRequest, receipt: PulsePublishReceipt, open: boolean) => {
+      update(id, {
+        pendingPublication: receipt.publishing ? request : null,
+        preview: null, receipt, receiptOpen: open && !receipt.publishing, publishError: null,
+        publishNotice: receipt.publishing ? "Publication is still in progress." : null,
+      });
+      onReceipt(receipt);
+    };
+    const applyAttempt = (id: string, attempt: PulsePublicationAttempt, open: boolean) => {
+      if (attempt.state === "admitted" && attempt.receipt) {
+        receiptResult(id, attempt.request, attempt.receipt, open);
+      } else if (attempt.state === "rejected") {
+        update(id, { pendingPublication: null, preview: null, publishError: attempt.message ?? "The publication was rejected before admission.", publishNotice: null });
+      } else {
+        update(id, { pendingPublication: attempt.request, preview: null, publishError: null, publishNotice:
+          attempt.state === "prepared" ? "The reviewed request is saved. Retire this attempt to review a new plan." : "The server is preparing this publication." });
+      }
     };
     return {
       drafts: [],
@@ -325,11 +370,9 @@ export function createAuthorController(
             }
             proposalRequests.set(id, (proposalRequests.get(id) ?? 0) + 1);
             entry = editor(record);
-            if (beforeRead?.publishCommandId) {
-              entry.preview = beforeRead.preview;
-              entry.previewSequence = beforeRead.previewSequence;
-              entry.publishCommandId = beforeRead.publishCommandId;
-              entry.publishError = beforeRead.publishError;
+            if (beforeRead && beforeRead.publicationOwner === sessionOwnerKey(session())) {
+              Object.assign(entry, { pendingPublication: beforeRead.pendingPublication, publicationOwner: beforeRead.publicationOwner,
+                publishBusy: beforeRead.publishBusy, publishJob: beforeRead.publishJob, preview: beforeRead.publishBusy ? beforeRead.preview : null });
             }
             set((state) => ({ entries: { ...state.entries, [id]: entry! } }));
             remember(record);
@@ -338,6 +381,7 @@ export function createAuthorController(
           set({ activeId: id, loading: false });
           if (contextMatches(entry.record.context, session()))
             void get().refreshCatalog(id);
+          await get().checkPublication(id);
         } catch (error) {
           if (request === navigation)
             set({ loading: false, error: errorMessage(error) });
@@ -373,7 +417,7 @@ export function createAuthorController(
             }));
           if (request !== navigation || sessionOwnerKey(owner) !== sessionOwnerKey(session())) return;
           set({ activeId: record.id, loading: false });
-          await get().refreshCatalog(record.id);
+          await Promise.all([get().refreshCatalog(record.id), get().checkPublication(record.id)]);
         } catch (error) {
           if (request === navigation)
             set({ loading: false, error: errorMessage(error) });
@@ -584,7 +628,7 @@ export function createAuthorController(
       async removeDraft(id) {
         if (get().closeStatus !== "open") return;
         try {
-          if (get().entries[id]?.publishCommandId)
+          if (get().entries[id]?.pendingPublication)
             throw new Error(
               "Check the unconfirmed publication before deleting this draft.",
             );
@@ -742,7 +786,7 @@ export function createAuthorController(
           !entry ||
           entry.previewBusy ||
           entry.publishBusy ||
-          entry.publishCommandId
+          entry.pendingPublication
         )
           return;
         const id = entry.record.id;
@@ -750,14 +794,15 @@ export function createAuthorController(
           previewBusy: true,
           publishError: null,
           preview: null,
-          publishCommandId: null,
+          receiptOpen: false,
         });
+        const owner = sessionOwnerKey(session());
         try {
           requireRemote(entry);
           const record = await get().flush(id);
           const sequence = get().entries[id].sequence;
           const preview = await transport.preview(id, record.revision);
-          update(id, { preview, previewSequence: sequence });
+          if (owner === sessionOwnerKey(session())) update(id, { preview, previewSequence: sequence, publicationOwner: owner });
         } catch (error) {
           update(id, { publishError: errorMessage(error) });
         } finally {
@@ -766,69 +811,113 @@ export function createAuthorController(
       },
       closePreview() {
         const id = get().activeId;
-        if (id && !get().entries[id]?.publishCommandId)
+        if (id && !get().entries[id]?.pendingPublication)
           update(id, { preview: null });
+      },
+      async checkPublication(id = get().activeId ?? undefined, abandon = false) {
+        const owner = session();
+        const key = sessionOwnerKey(owner);
+        if (!id) return;
+        const entry = get().entries[id];
+        if (!entry) return;
+        if (key !== entry.publicationOwner) {
+          update(id, { publicationOwner: key, pendingPublication: null, preview: null, receipt: null, receiptOpen: false,
+            publishError: null, publishNotice: null, publishBusy: false, publishJob: null });
+        } else if (entry.publishBusy) return;
+        if (!owner || !contextMatches(entry.record.context, owner)) return;
+        const request = get().entries[id].pendingPublication;
+        update(id, { publishBusy: true });
+        const { current, job } = publicationView(id, owner);
+        try {
+          const attempt = abandon && request ? await transport.abandonPublication(id, request, owner)
+            : await transport.readPublication(id, owner, request?.commandId);
+          if (!current()) return;
+          if (!attempt) {
+            if (request) update(id, { publishError: "The server has no result for this request yet. Check again or retire the attempt before starting a new review." });
+            return;
+          }
+          if (attempt.draftId !== id || (request && attempt.request.commandId !== request.commandId))
+            throw new Error("The server returned a different publication attempt.");
+          applyAttempt(id, attempt, Boolean(request));
+          if (attempt.jobId) {
+            try {
+              const receipt = await transport.watchPublication(attempt.jobId, owner, job.observe);
+              if (current()) receiptResult(id, attempt.request, receipt, true);
+            } catch (error) {
+              if (!(error instanceof PulseApiError && error.code === "job_not_found")) throw error;
+              const latest = await transport.readPublication(id, owner, attempt.request.commandId);
+              if (current() && latest) applyAttempt(id, latest, true);
+            }
+          }
+        } catch (error) {
+          if (current()) update(id, { publishError: errorMessage(error) });
+        } finally {
+          job.end();
+          if (current()) update(id, { publishBusy: false });
+        }
       },
       async publishReviewed() {
         if (get().closeStatus !== "open") return;
         const entry = activeEditor(get());
-        if (
-          !entry?.preview ||
-          entry.publishBusy ||
-          (previewIsStale(entry) && !entry.publishCommandId) ||
-          entry.preview.issues.length > 0
-        )
-          return;
-        const id = entry.record.id;
-        const commandId =
-          entry.publishCommandId ?? globalThis.crypto.randomUUID();
-        update(id, {
-          publishBusy: true,
-          publishError: null,
-          publishNotice: null,
-          publishCommandId: commandId,
-        });
-        let sent = false;
-        let directoryChanged = false;
         const owner = session();
-        const job = publication(id).begin({
-          owner,
-          total: null,
-          current: () => Boolean(get().entries[id]),
-          read: () => get().entries[id]?.publishJob ?? null,
-          write: (publishJob) => update(id, { publishJob }),
-        });
+        if (!entry?.preview || entry.pendingPublication || entry.publishBusy || !owner ||
+            entry.publicationOwner !== sessionOwnerKey(owner) || previewIsStale(entry) || entry.preview.issues.length) return;
+        const id = entry.record.id;
+        const request = { commandId: globalThis.crypto.randomUUID(), expectedRevision: entry.preview.revision, previewFingerprint: entry.preview.previewFingerprint };
+        update(id, { publishBusy: true, pendingPublication: request, publishError: null, publishNotice: null, receipt: null, receiptOpen: false });
+        const { current, job } = publicationView(id, owner);
+        let sent = false;
+        let directoryChanged = entry.preview.followMode === "group";
         try {
-          if (!entry.publishCommandId) requireRemote(entry);
+          requireRemote(entry);
+          const intent = await transport.preparePublication(id, request, owner);
+          if (!current()) return;
+          if (!intent || intent.draftId !== id || intent.request.commandId !== request.commandId)
+            throw new Error("The server did not confirm this publication request.");
+          if (intent.state !== "prepared" || get().closeStatus !== "open") {
+            applyAttempt(id, intent, true);
+            return;
+          }
+          if (previewIsStale(get().entries[id])) throw new Error("The configuration changed. Retire this attempt and review the current configuration.");
           sent = true;
-          const receipt = await transport.publish(id, {
-            expectedRevision: entry.preview.revision,
-            previewFingerprint: entry.preview.previewFingerprint,
-            commandId,
-          }, job.observe);
+          const receipt = await transport.publish(id, request, job.observe);
           directoryChanged = receipt.follow.group.status === "created" || receipt.follow.group.status === "unknown";
-          const publishNotice = job.stopReason && publicationLeftUnsent(receipt)
-            ? stoppedMessage(job.stopReason, "The publication", "Created metrics stay published; the rest were not sent.")
-            : null;
-          update(id, { receipt, preview: null, publishCommandId: null, publishNotice });
-          onReceipt(receipt);
+          if (current()) {
+            receiptResult(id, request, receipt, true);
+            if (job.stopReason && publicationLeftUnsent(receipt))
+              update(id, { publishNotice: stoppedMessage(job.stopReason, "The publication", "Created metrics stay published; the rest were not sent.") });
+          }
         } catch (error) {
-          directoryChanged = entry.preview.followMode === "group" && (!(error instanceof PulseApiError) || error.status >= 500);
-          const message =
-            error instanceof PulseApiError
-              ? error.message
-              : `${errorMessage(error)} The response is unconfirmed. Check Activity or check this submission again before starting another publication.`;
-          update(id, {
-            publishError: message,
-            ...(error instanceof PulseApiError && error.status < 500
-              ? { publishCommandId: null }
-              : {}),
-          });
+          if (current()) {
+            update(id, { preview: null, publishError: `${errorMessage(error)} The result is unconfirmed. Check this publication before starting a new review.` });
+            try {
+              const attempt = await transport.readPublication(id, owner, request.commandId);
+              if (current() && attempt?.draftId === id && attempt.request.commandId === request.commandId) applyAttempt(id, attempt, true);
+            } catch (lookupError) {
+              if (current()) update(id, { publishError: `${errorMessage(error)} The result is unconfirmed. Status lookup failed. ${errorMessage(lookupError)}` });
+            }
+          }
         } finally {
           job.end();
-          update(id, { publishBusy: false });
+          if (current()) update(id, { publishBusy: false });
           if (sent) onInventoryChanged(entry.preview.context, owner, directoryChanged);
         }
+      },
+      async reviewRemaining() {
+        const entry = activeEditor(get());
+        if (!entry?.receipt || entry.receipt.publishing || entry.pendingPublication || entry.publishBusy ||
+            entry.publicationOwner !== sessionOwnerKey(session()) || !contextMatches(entry.record.context, session())) return;
+        const fields = remainingFields(entry.receipt);
+        if (!Object.keys(entry.document.metrics).some(id => fields.has(id))) return;
+        get().edit(document => {
+          for (const [id, metric] of Object.entries(document.metrics)) metric.active = fields.has(id);
+          document.followMode = "none";
+        });
+        await get().reviewPublication();
+      },
+      showReceipt() {
+        const entry = activeEditor(get());
+        if (entry?.receipt) update(entry.record.id, { receiptOpen: true });
       },
       async cancelPublish() {
         const id = get().activeId;
@@ -836,7 +925,7 @@ export function createAuthorController(
       },
       closeReceipt() {
         const id = get().activeId;
-        if (id) update(id, { receipt: null, publishNotice: null });
+        if (id) update(id, { receiptOpen: false, publishNotice: null });
       },
       async prepareClose(mode = "save") {
         const attempt = ++closeAttempt;
@@ -871,6 +960,7 @@ export function createAuthorController(
         set({ closeStatus: "open" });
       },
       dispose() {
+        disposed = true;
         get().cancelClose();
         for (const timer of timers.values()) clearTimeout(timer);
         timers.clear();

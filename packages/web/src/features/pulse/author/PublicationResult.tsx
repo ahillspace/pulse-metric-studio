@@ -12,12 +12,13 @@ import { ConfirmGroupDeletion } from "../activity/ConfirmGroupDeletion";
 import { TableauDiagnosticDetails } from "../components/TableauDiagnosticDetails";
 import { publicationFollowProblems } from "../publication-follow";
 
-export function PublicationResult({ receipt, notice = null, onClose, onActivity }: {
+export function PublicationResult({ receipt, notice = null, onClose, onActivity, onReviewRemaining }: {
   receipt: PulsePublishReceipt;
   /** What a stopped publication left unsent. */
   notice?: string | null;
   onClose: () => void;
   onActivity: () => void;
+  onReviewRemaining?: () => void;
 }) {
   const session = useConnection((state) => state.session);
   const activity = useActivity();
@@ -62,6 +63,7 @@ export function PublicationResult({ receipt, notice = null, onClose, onActivity 
       if (!pulseUrl) return;
       void openTableauUrl(pulseUrl).catch((error: unknown) => setLinkError(error instanceof Error ? error.message : "Could not open Tableau Pulse."));
     }}>View in Pulse</button>
+    {onReviewRemaining && <button className="btn" disabled={busy} onClick={onReviewRemaining}>Review remaining metrics</button>}
     <button className="btn" onClick={onActivity}>View in Activity</button>
     <button className="btn danger" disabled={!canUndo || !connected || busy} onClick={() => setConfirmUndo(true)}><BusyLabel busy={activity.undoBusy} idle="Undo Publication" active="Undoing..." /></button>
     {mode === "group" && <button className="btn danger" disabled={!canDeleteGroup || !connected || busy} onClick={() => setConfirmGroup(true)}>{group.deletion?.status === "deleted" ? "Group deleted" : `Delete "${audience}" Group`}</button>}
@@ -83,6 +85,7 @@ export function PublicationResult({ receipt, notice = null, onClose, onActivity 
       {item.undoDiagnostic?.code || item.undoDiagnostic?.status ? `${item.undoDiagnostic.code ?? item.undoDiagnostic.status}: ` : ""}{item.undoDiagnostic?.message}
       {item.undoStatus === "unknown" && " Check Tableau before retrying."}
     </p>)}
+    {onReviewRemaining && <p>Review remaining metrics selects only unsent or eligible rejected definitions in this draft and sets following to No follow. You can review those changes before publishing.</p>}
     {receipt.publishing && <p role="status">Publication is still in progress.</p>}
     {failures.length > 0 && <ul className="pulse-result-errors">{failures.map((item) => <li key={item.itemIndex}>
       <strong>{item.name}</strong><span>{item.creationStatus === "unknown" ? "Unconfirmed" : item.creationStatus === "not_attempted" ? "Not sent" : "Failed"}</span>
