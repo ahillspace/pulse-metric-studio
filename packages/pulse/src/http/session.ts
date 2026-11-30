@@ -11,7 +11,8 @@ const ExpectedOwnerSchema = z.object({
   sessionGeneration: z.number().int().nonnegative(),
 }).strict();
 
-export function requireSession(request?: FastifyRequest) {
+/** Match the session captured by the renderer before admitting a reviewed command. */
+export function verifyExpectedSession(request?: FastifyRequest) {
   const s = getSession();
   const encodedOwner = (request?.query as { expectedOwner?: unknown } | undefined)?.expectedOwner;
   if (encodedOwner !== undefined) {
@@ -29,7 +30,11 @@ export function requireSession(request?: FastifyRequest) {
       owner.siteId !== s.siteId || owner.userId !== s.userId)
       throw new PulseApplicationError("tableau_context_changed", "The Tableau session changed before this request started. Retry from the current connection.", 409);
   }
-  // Older callers omit expectedOwner; retain their existing arrival-session contract.
+  return s;
+}
+
+export function requireSession(request?: FastifyRequest) {
+  const s = verifyExpectedSession(request);
   if (!s) {
     const err = new Error("Not connected to Tableau") as Error & {
       statusCode?: number;

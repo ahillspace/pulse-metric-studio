@@ -19,7 +19,7 @@ import {
 } from "../application/deletion.js";
 import { requirePulseOwner } from "../application/context.js";
 import { PulseApplicationError } from "../application/errors.js";
-import { requireSession } from "./session.js";
+import { requireSession, verifyExpectedSession } from "./session.js";
 import { readMutationJob, runMutationJob, type MutationJobResponse } from "./mutation-jobs.js";
 import {
   PulseProposalService,
@@ -171,7 +171,7 @@ export function registerPulseWorkflowRoutes(
       return { attempt: publish.abandon(id(req.params), request) };
     }));
     app.post("/api/pulse/drafts/:id/publish", (req, reply) => respond(reply, () => {
-      if ((req.query as { expectedOwner?: unknown }).expectedOwner !== undefined) requireSession(req);
+      verifyExpectedSession(req);
       return runPublication(reply, "publish", publish.publish(id(req.params), parse(PublishPulseDraftRequestSchema, req.body)));
     }));
     app.post("/api/pulse/drafts/:id/proposals", (req, reply) =>
@@ -193,20 +193,15 @@ export function registerPulseWorkflowRoutes(
     app.get("/api/pulse/receipts/:id", (req, reply) =>
       respond(reply, () => repository.getReceipt(id(req.params))),
     );
-    app.post("/api/pulse/receipts/:id/undo", (req, reply) =>
-      respond(reply, () => runPublication(reply, "undo", publish.undo(id(req.params)))),
-    );
-    app.post("/api/pulse/receipts/:id/delete-group", (req, reply) =>
-      respond(reply, () =>
-        runPublication(reply, "group_delete", publish.deleteCreatedGroup(
-          id(req.params),
-          parse(
-            z.object({ groupId: z.string().trim().min(1).max(200) }).strict(),
-            req.body,
-          ).groupId,
-        )),
-      ),
-    );
+    app.post("/api/pulse/receipts/:id/undo", (req, reply) => respond(reply, () => {
+      verifyExpectedSession(req);
+      return runPublication(reply, "undo", publish.undo(id(req.params)));
+    }));
+    app.post("/api/pulse/receipts/:id/delete-group", (req, reply) => respond(reply, () => {
+      verifyExpectedSession(req);
+      const { groupId } = parse(z.object({ groupId: z.string().trim().min(1).max(200) }).strict(), req.body);
+      return runPublication(reply, "group_delete", publish.deleteCreatedGroup(id(req.params), groupId));
+    }));
     app.delete("/api/pulse/receipts/:id", (req, reply) =>
       respond(reply, () => {
         repository.clearReceipt(id(req.params));

@@ -125,7 +125,7 @@ export class TableauMutationNotSentError extends TableauError {
 
 /**
  * A write in a mutation job that was not sent because the job stopped. Tableau
- * never processed it: every earlier attempt, if any, was answered with a 429.
+ * never processed it: any earlier attempts received conclusive rejections.
  */
 export class TableauMutationStoppedError extends TableauMutationNotSentError {
   declare readonly sent: false;
@@ -506,6 +506,9 @@ async function rawFetch(
       try {
         for (;;) {
           if (signal.aborted) throw requestCancelled();
+          // Refresh may have waited while the gate permit was still held.
+          // Check every send, without aborting a dispatched provider request.
+          if (job?.signal.aborted) throw mutationStopped(job);
           if (Date.now() >= deadline) throw new TableauError('Tableau request timed out before dispatch.', 0, '', 'network');
           // A queued request belongs to its captured session, but not its expired token.
           // sendOnce still rejects a changed owner before any provider dispatch.

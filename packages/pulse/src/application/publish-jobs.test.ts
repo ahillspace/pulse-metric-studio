@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import Fastify from 'fastify';
-import { clearSession, closeDb, config, setSession, TABLEAU_MUTATION_BLOCK_PAUSE_MS, type TableauSession } from '@pulse-metric-studio/core';
+import { clearSession, closeDb, config, getSessionContext, setSession, TABLEAU_MUTATION_BLOCK_PAUSE_MS, type TableauSession } from '@pulse-metric-studio/core';
 import { defaultPulseMetric, emptyPulseDocument, type DatasourceCatalog, type PulseFollowMode } from '@pulse-metric-studio/shared';
 import { registerPulseRoutes } from '../pulse/routes.js';
 import type { PublishDependencies } from './publish.js';
@@ -368,6 +368,35 @@ for (const kind of ['publish', 'undo', 'group_delete'] as const) {
       if (kind === 'publish') assert.equal(receipt.items[0].definitionId, 'created-after-throttles');
       if (kind === 'undo') assert.equal(receipt.items[0].undoStatus, 'deleted');
       if (kind === 'group_delete') assert.equal(receipt.follow.group.deletion.status, 'deleted');
+    } finally { await run.app.close(); }
+  });
+}
+
+for (const action of ['undo', 'delete-group'] as const) {
+  test(`${action} requires the selected session generation before claiming a receipt`, async () => {
+    let deletions = 0;
+    const run = await fixture('group', 1, {
+      create: async () => ({ definitionId: 'created-definition', raw: {} }),
+      ensureGroup: async () => ({ id: 'created-group', name: 'Audience', existedBefore: false }),
+      addMember: async () => {}, subscribe: async (_session, items) => items.map(item => ({ ...item, targetId: item.groupId, ok: true, alreadyExists: false })),
+      deleteDefinition: async () => { deletions++; }, deleteGroup: async () => { deletions++; },
+    });
+    try {
+      const receipt = (await run.publish()).json();
+      const submit = (generation: number) => {
+        const owner = { connectionId: 'connection', sessionGeneration: generation, userId: run.owner.userId, siteId: run.owner.siteId, serverUrl: run.owner.serverUrl };
+        return run.app.inject({ method: 'POST', url: `/api/pulse/receipts/${receipt.id}/${action}?expectedOwner=${encodeURIComponent(JSON.stringify(owner))}`,
+          payload: action === 'delete-group' ? { groupId: 'created-group' } : {} });
+      };
+      const original = getSessionContext(run.owner)!.generation;
+      setSession(run.owner, { connectionId: 'connection', patSecret: '' });
+      const stale = await submit(original);
+      assert.equal(stale.statusCode, 409, stale.body);
+      assert.equal(stale.json().code, 'tableau_context_changed');
+      assert.equal(deletions, 0);
+      assert.deepEqual((await run.read()).json(), receipt);
+      assert.equal((await submit(getSessionContext(run.owner)!.generation)).statusCode, 200);
+      assert.equal(deletions, 1);
     } finally { await run.app.close(); }
   });
 }
