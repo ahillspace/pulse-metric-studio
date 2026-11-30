@@ -36,6 +36,21 @@ test('a missing returned recipient remains unknown without replay', async () => 
   assert.equal(posts, 1);
 });
 
+test('a subscription returned for another metric cannot confirm a write to this one', async () => {
+  let posts = 0;
+  globalThis.fetch = async (_input, init) => {
+    if (init?.method === 'GET') return Response.json({ subscriptions: [] });
+    posts++;
+    return Response.json({ subscriptions: [
+      { subscription: { metric_id: 'other' }, follower: { user_id: 'recipient-a' } },
+      { follower: { user_id: 'recipient-b' } },
+    ] });
+  };
+  const results = await followTargets(session, { operations: operations.slice(0, 2) });
+  assert.deepEqual(results.map(result => result.status), ['unknown', 'followed']);
+  assert.equal(posts, 1);
+});
+
 test('different metrics remain separate envelopes and duplicate recipients send once', async () => {
   const ids: string[] = [];
   globalThis.fetch = async (_input, init) => {

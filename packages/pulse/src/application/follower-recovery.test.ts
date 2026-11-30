@@ -83,3 +83,22 @@ test('a slow follower page cannot restore complete identities contradicted by a 
   assert.notEqual(stale.availabilityByMetricId.m?.followerIdsStatus, 'available');
   assert.notEqual(stale.followerCountsByMetricId.m, 1);
 });
+
+for (const [alias, foreign] of Object.entries({ direct: { metric_id: 'other' }, secondary: { metric_id: 'm', metric: { metadata: { id: 'other' } } } })) {
+  test(`one foreign subscription cannot satisfy a fresh count with a contradictory ${alias} metric ID`, async t => {
+    t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith(':batchGetMetricFollowerCounts')) {
+        return Response.json({ follower_counts: [{ metric_id: 'm', follower_count: 1 }] });
+      }
+      assert.ok(url.pathname.endsWith('/subscriptions'));
+      if (!url.searchParams.has('metric_id')) return Response.json({ subscriptions: [] });
+      return Response.json({ subscriptions: [{ ...foreign, follower: { user_id: 'foreign-user' } }], next_page_token: 'more' });
+    });
+    const result = await getFollowState(session, 'user', [], ['m'], { detail: true }, { ...defaultDependencies });
+    assert.equal(result.followerCountsByMetricId.m, 1);
+    assert.notEqual(result.availabilityByMetricId.m?.followerIdsStatus, 'available');
+    assert.ok(!result.userFollowerIdsByMetricId?.m?.includes('foreign-user'));
+    assert.match(result.errors.join(' '), /metric identity/i);
+  });
+}

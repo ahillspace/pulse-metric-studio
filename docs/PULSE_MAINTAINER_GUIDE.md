@@ -390,7 +390,9 @@ Incomplete or unqualified site coverage falls back to requested metrics without 
 Each follow-detail request reads fresh follower counts once, after any refresh invalidation, and returns them with the relationships.
 A fresh count of zero settles a metric as not followed, and a count equal to the distinct followers already found settles it as complete; neither sends a subscription read.
 Counts never settle a metric that a mutation touched after the count was read, and personal-only scope still never reports group absence.
-A fresh count is newer than retained coverage: complete coverage, or complete site discovery, that disagrees with it is read again instead of being reported.
+A fresh count invalidates contradictory retained identities and complete site discovery.
+Targeted subscription reads accept omitted metric IDs and reject explicit IDs for another metric.
+Only a recipient reported for the requested metric can confirm a subscription write.
 Discovery followers a count disproves, including any beyond the count, are retired for that metric, so they never confirm absence or match a later count.
 A metric that a mutation touches while its request is running reports that followers changed while loading, with Load more, instead of evidence chosen before the write.
 Metrics without a usable count fall back to targeted subscription reads.

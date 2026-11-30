@@ -414,9 +414,9 @@ export interface SubscriptionRecord {
   };
 }
 
-export function normalizeSubscriptionEnvelope(data: unknown): SubscriptionRecord[] {
+export function normalizeSubscriptionEnvelope(data: unknown, expectedMetricId?: string): SubscriptionRecord[] {
   const records = subscriptionRecords(data);
-  return records.map((record, index) => normalizeSubscriptionRecord(record, index));
+  return records.map((record, index) => normalizeSubscriptionRecord(record, index, expectedMetricId));
 }
 
 export interface SubscriptionPage { subscriptions: SubscriptionRecord[]; nextPageToken: string | null }
@@ -426,11 +426,11 @@ export async function listSubscriptionPage(session: TableauSession, input: { met
   if (input.userId) query.set('user_id', input.userId);
   if (input.pageToken) query.set('page_token', input.pageToken);
   const data = await withTableauOperation('subscriptions', () => getJson<unknown>(session, `${PULSE}/subscriptions?${query}`));
-  const subscriptions = normalizeSubscriptionEnvelope(data);
+  const subscriptions = normalizeSubscriptionEnvelope(data, input.metricId);
   const next = isRecord(data) ? data.next_page_token : undefined;
   if (next !== undefined && next !== '' && (typeof next !== 'string' || !next.trim())) throw new TableauError('Pulse follower inventory has an invalid continuation.', 502);
   if (!input.metricId && subscriptions.some(record => !record.metricId)) throw new TableauError('Site subscriptions require metric identifiers.', 502);
-  return { subscriptions: subscriptions.map(record => input.metricId ? { ...record, metricId: record.metricId ?? input.metricId } : record), nextPageToken: typeof next === 'string' && next ? next : null };
+  return { subscriptions, nextPageToken: typeof next === 'string' && next ? next : null };
 }
 export async function listSubscriptionsForMetric(session: TableauSession, metricId: string): Promise<SubscriptionRecord[]> {
   const subscriptions: SubscriptionRecord[] = [], tokens = new Set<string>();
@@ -512,7 +512,7 @@ export async function batchCreateSubscriptions(session: TableauSession, items: S
           accept: 'application/vnd.tableau.pulse.subscriptionservice.v1.BatchCreateSubscriptionsResponse+json',
           timeoutMs: TABLEAU_MUTATION_TIMEOUT_MS,
         }));
-        try { records = normalizeSubscriptionEnvelope({ subscriptions: subscriptionRecords(data).filter((record) => record.metric_id === undefined || record.metric_id === metricId) }); }
+        try { records = normalizeSubscriptionEnvelope(data).filter(record => !record.metricId || record.metricId === metricId); }
         catch { records = []; }
       } catch (error) {
         if (error instanceof TableauError && error.status === 429) throw new SubscriptionBatchInterrupted(error, results, batch[0]!, batch);
@@ -811,7 +811,7 @@ function recordArray(values: unknown[], label: string): Record<string, unknown>[
   });
 }
 
-function normalizeSubscriptionRecord(record: Record<string, unknown>, index: number): SubscriptionRecord {
+function normalizeSubscriptionRecord(record: Record<string, unknown>, index: number, expectedMetricId?: string): SubscriptionRecord {
   const nestedSubscription = isRecord(record.subscription) ? record.subscription : undefined;
   const follower = firstRecord(
     record.follower,
@@ -851,9 +851,15 @@ function normalizeSubscriptionRecord(record: Record<string, unknown>, index: num
     ?? nestedSubscription?.id
     ?? (record.subscriber_id && record.follower ? record.subscriber_id : undefined),
   );
+  const metric = firstRecord(record.metric);
+  const ids = [record.metric_id, nestedSubscription?.metric_id, metric?.id, firstRecord(metric?.metadata)?.id];
+  const metricId = expectedMetricId ?? stringValue(ids.find(value => value !== undefined));
+  if (ids.some(value => value !== undefined && (!metricId || stringValue(value) !== metricId))) {
+    throw new PulseContractError('Pulse subscription has conflicting or invalid metric identity.');
+  }
   return {
     ...(subscriptionId ? { id: subscriptionId } : {}),
-    ...(stringValue(record.metric_id ?? nestedSubscription?.metric_id ?? (isRecord(record.metric) ? record.metric.id ?? (isRecord(record.metric.metadata) ? record.metric.metadata.id : undefined) : undefined)) ? { metricId: stringValue(record.metric_id ?? nestedSubscription?.metric_id ?? (isRecord(record.metric) ? record.metric.id ?? (isRecord(record.metric.metadata) ? record.metric.metadata.id : undefined) : undefined)) } : {}),
+    ...(metricId ? { metricId } : {}),
     follower: { id, type, ...(name ? { name } : {}) },
   };
 }
