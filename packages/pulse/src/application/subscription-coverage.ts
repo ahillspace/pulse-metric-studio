@@ -1,6 +1,6 @@
-import { getSessionContext, TableauError, type TableauSession } from '@pulse-metric-studio/core';
+import { getSessionContext, isSessionCurrent, TableauError, type TableauSession } from '@pulse-metric-studio/core';
 import { PULSE_FOLLOW_DETAIL_BATCH_LIMIT } from '@pulse-metric-studio/shared';
-import type { SubscriptionRecord } from '../pulse/pulse-client.js';
+import type { FollowerCountBatchResult, SubscriptionRecord } from '../pulse/pulse-client.js';
 import type { SubscriptionDependencies } from './registry-dependencies.js';
 import { getInventoryView } from './inventory-snapshots.js';
 import { mapWithConcurrency } from './registry-collections.js';
@@ -44,17 +44,61 @@ const MORE_FOLLOWERS = 'More followers to load. Select Load more followers to co
 const CHANGED_WHILE_LOADING = 'Followers changed while loading. Select Load more followers to read them again.';
 const identityCount = (records: SubscriptionRecord[]) => new Set(records.map(record => `${record.follower.type}\u0000${record.follower.id}`)).size;
 
+function retireContradictedCoverage(view: ViewCoverage, id: string, count: number): void {
+  if (!view.invalidated.has(id)) {
+    const found = identityCount(view.site.records.filter(record => record.metricId === id));
+    if (found > count || (view.scope === 'site' && view.site.complete && found !== count)) view.invalidated.add(id);
+  }
+  const target = view.targeted.get(id);
+  if (!target) return;
+  const found = identityCount(target.records);
+  if (found > count || (target.complete && found !== count)) {
+    target.version++;
+    view.targeted.delete(id);
+  }
+}
+
+function ownerFence(session: TableauSession) {
+  const owner = getSessionContext(session);
+  const { serverUrl, siteId, userId } = session;
+  return () => getSessionContext(session) === owner && (!owner || isSessionCurrent(session))
+    && session.serverUrl === serverUrl && session.siteId === siteId && session.userId === userId;
+}
+
+/** A summary count can disprove retained identities even if the next detail request cannot read counts. */
+export async function readCoverageCounts(session: TableauSession, metricIds: string[], dependencies: SubscriptionDependencies): Promise<FollowerCountBatchResult> {
+  const epoch = (id: string) => epochs.get(session)?.get(id) ?? 0;
+  const started = new Map(metricIds.map(id => [id, epoch(id)]));
+  const current = ownerFence(session);
+  const result = await dependencies.followerCounts(session, metricIds);
+  if (!current()) throw new Error('The Tableau session changed while follower counts were loading.');
+  const countsByMetricId: Record<string, number> = {};
+  const errorsByMetricId = { ...result.errorsByMetricId };
+  for (const [id, count] of Object.entries(result.countsByMetricId)) {
+    if (started.get(id) !== epoch(id)) {
+      errorsByMetricId[id] = { message: CHANGED_WHILE_LOADING };
+      continue;
+    }
+    countsByMetricId[id] = count;
+    const store = stores.get(session)?.get(dependencies);
+    for (const view of store?.views.values() ?? []) {
+      if (view.metricIds.has(id)) retireContradictedCoverage(view, id, count);
+    }
+  }
+  return { countsByMetricId, errorsByMetricId };
+}
+
 /**
  * Relationship coverage for the requested metrics. `readFollowerCounts` supplies counts read inside this request:
  * a count of zero, or a count equal to the followers already found, settles a metric without further reads.
  * Metrics without a usable count fall back to targeted subscription reads.
  */
-export async function subscriptionCoverage(session: TableauSession, metricIds: string[], options: { snapshotId?: string; continueCoverage?: boolean; personalOnly?: boolean; refresh?: boolean; readFollowerCounts?: () => Promise<Record<string, number>> }, dependencies: SubscriptionDependencies): Promise<{ entries: Array<{ metricId: string; subscriptions: SubscriptionRecord[] | null; complete: boolean; canLoadMore: boolean; diagnostic?: { message: string } }>; coverage: { status: 'available' | 'partial' | 'unavailable'; canLoadMore: boolean } }> {
+export async function subscriptionCoverage(session: TableauSession, metricIds: string[], options: { snapshotId?: string; continueCoverage?: boolean; personalOnly?: boolean; refresh?: boolean; readFollowerCounts?: () => Promise<Record<string, number>> }, dependencies: SubscriptionDependencies): Promise<{ counts: Record<string, number>; entries: Array<{ metricId: string; subscriptions: SubscriptionRecord[] | null; complete: boolean; canLoadMore: boolean; diagnostic?: { message: string } }>; coverage: { status: 'available' | 'partial' | 'unavailable'; canLoadMore: boolean } }> {
   // An explicit refresh treats these metrics as changed: retained evidence is dropped, older reads are fenced,
   // and unrelated metrics keep their coverage.
   if (options.refresh) invalidateSubscriptionCoverage(session, metricIds);
   const owner = getSessionContext(session), coordinates = JSON.stringify([session.serverUrl, session.siteId, session.userId]);
-  const current = () => owner === getSessionContext(session) && coordinates === JSON.stringify([session.serverUrl, session.siteId, session.userId]);
+  const current = ownerFence(session);
   const sessionStores = stores.get(session) ?? new Map<object, CoverageStore>(); stores.set(session, sessionStores);
   let store = sessionStores.get(dependencies);
   if (!store || store.owner !== owner || store.coordinates !== coordinates) { store = { owner, coordinates, views: new Map() }; sessionStores.set(dependencies, store); }
@@ -135,27 +179,8 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
     settle(metricId, found);
     return true;
   };
-  // A fresh count is newer than discovery. Discovery that names more followers than the count, or complete site
-  // discovery that disagrees with it, is stale for that metric: its identities are retired for the view, so they
-  // never confirm absence or join a later count match. Personal discovery lists only the user's own follows, so
-  // finding fewer than the count says nothing about it.
-  const retireContradictedDiscovery = (metricId: string) => {
-    const count = freshCount(metricId);
-    if (count === undefined || view!.invalidated.has(metricId)) return;
-    const found = identityCount(positives(metricId));
-    if (found > count || (view!.scope === 'site' && view!.site.complete && found !== count)) view!.invalidated.add(metricId);
-  };
-  // Complete targeted coverage that disagrees with a fresh count is stale and is read again; a zero settles at
-  // once. Coverage acquired in this request is never second-guessed.
   for (const metricId of metricIds) {
-    retireContradictedDiscovery(metricId);
-    const count = freshCount(metricId);
-    if (count === 0) { settle(metricId, []); continue; }
-    const retained = view.targeted.get(metricId);
-    if (count !== undefined && retained?.complete && identityCount(retained.records) !== count) {
-      retained.version++;
-      view.targeted.delete(metricId);
-    }
+    if (freshCount(metricId) === 0) settle(metricId, []);
   }
   if (!view.discovered && metricIds.some(id => !settled.has(id))) {
     if (!view.discovery) view.discovery = page(view.site).finally(() => { view!.discovered = true; view!.discovery = undefined; });
@@ -166,7 +191,10 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
   }
   // Discovery read in this request is checked against the count as well, including for metrics a zero already
   // settled: their answer stands, but discovery the zero disproves must not survive into a later request.
-  for (const metricId of metricIds) retireContradictedDiscovery(metricId);
+  for (const metricId of metricIds) {
+    const count = freshCount(metricId);
+    if (count !== undefined) retireContradictedCoverage(view, metricId, count);
+  }
   const qualified = (view.scope === 'site' && dependencies.siteNegativeCoverageQualified === true) || (view.scope === 'user' && options.personalOnly === true);
   const siteCovered = (metricId: string) => !settled.has(metricId) && qualified && view!.site.complete && view!.siteEligible.has(metricId) && !view!.invalidated.has(metricId);
   let round: Array<{ metricId: string; target: TargetCoverage }> = [];
@@ -196,8 +224,15 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
     }
     // A mutation touched this metric after its evidence was chosen, so that evidence cannot be reported.
     const target = chosen.get(metricId);
-    if (!target || chosenAt.get(metricId) !== epochOf(metricId)) {
+    if (!target || view.targeted.get(metricId) !== target || chosenAt.get(metricId) !== epochOf(metricId)) {
       entries.push({ metricId, subscriptions: null, complete: false, canLoadMore: true, diagnostic: { message: CHANGED_WHILE_LOADING } }); continue;
+    }
+    const count = freshCount(metricId);
+    if (target.complete && count !== undefined && identityCount(target.records) !== count) {
+      view.targeted.delete(metricId);
+      entries.push({ metricId, subscriptions: target.records, complete: false, canLoadMore: true,
+        diagnostic: { message: 'Tableau returned a different follower count and follower list. Load followers again to reconcile them.' } });
+      continue;
     }
     const records = target.complete ? target.records : [...positives(metricId), ...target.records].slice(0, 2000);
     const hasEvidence = target.complete || records.length > 0;
@@ -207,5 +242,6 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
   if (!current()) throw new Error('The Tableau session changed while followers were loading.');
   const complete = entries.every(entry => entry.complete);
   const canLoadMore = entries.some(entry => entry.canLoadMore);
-  return { entries, coverage: { status: complete ? 'available' : entries.some(entry => entry.subscriptions) ? 'partial' : 'unavailable', canLoadMore } };
+  const currentCounts = Object.fromEntries(Object.entries(counts).filter(([id]) => freshCount(id) !== undefined));
+  return { entries, counts: currentCounts, coverage: { status: complete ? 'available' : entries.some(entry => entry.subscriptions) ? 'partial' : 'unavailable', canLoadMore } };
 }

@@ -49,7 +49,7 @@ import {
 } from "./registry-dependencies.js";
 import { mutationMetadata } from './mutation-metadata.js';
 import { pulseOperationErrorMessage } from '../pulse/operation-errors.js';
-import { subscriptionCoverage, invalidateSubscriptionCoverage } from './subscription-coverage.js';
+import { subscriptionCoverage, invalidateSubscriptionCoverage, readCoverageCounts } from './subscription-coverage.js';
 import { sessionCacheKey } from './session-cache-key.js';
 import { cachedUserGroupMemberships, clearUserGroupMemberships } from '../pulse/user-group-memberships.js';
 const PROVIDER_CONCURRENCY = 5;
@@ -95,7 +95,7 @@ export async function getFollowState(
   // so a fresh zero or a count matched by found followers can settle a metric without subscription reads.
   const readCounts = async () => {
     try {
-      countResult = await withTableauOperation('follow_state', () => dependencies.followerCounts(session, uniqueMetricIds));
+      countResult = await withTableauOperation('follow_state', () => readCoverageCounts(session, uniqueMetricIds, dependencies));
     } catch (error) {
       if (error instanceof TableauError && error.kind === "auth") throw error;
       const message = diagnosticMessage(boundedProviderDiagnostic(error));
@@ -108,8 +108,8 @@ export async function getFollowState(
     }
     return countResult.countsByMetricId;
   };
-  if (options.detail === false) await readCounts();
   if (options.detail === false) {
+    await readCounts();
     Object.assign(result.followerCountsByMetricId, countResult.countsByMetricId);
     for (const metricId of uniqueMetricIds) {
       const error = countResult.errorsByMetricId[metricId];
@@ -126,7 +126,7 @@ export async function getFollowState(
   }
 
   const loaded = await subscriptionCoverage(session, uniqueMetricIds, { ...options, readFollowerCounts: readCounts }, dependencies);
-  Object.assign(result.followerCountsByMetricId, countResult.countsByMetricId);
+  Object.assign(result.followerCountsByMetricId, loaded.counts);
   const subscriptionResults = loaded.entries;
   result.coverage = loaded.coverage;
 

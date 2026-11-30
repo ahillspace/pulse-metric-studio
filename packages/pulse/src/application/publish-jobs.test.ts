@@ -7,7 +7,6 @@ import crypto from 'node:crypto';
 import Fastify from 'fastify';
 import { clearSession, closeDb, config, setSession, TABLEAU_MUTATION_BLOCK_PAUSE_MS, type TableauSession } from '@pulse-metric-studio/core';
 import { defaultPulseMetric, emptyPulseDocument, type DatasourceCatalog, type PulseFollowMode } from '@pulse-metric-studio/shared';
-import { batchCreateUserSubscriptions } from '../pulse/pulse-client.js';
 import { registerPulseRoutes } from '../pulse/routes.js';
 import type { PublishDependencies } from './publish.js';
 
@@ -189,14 +188,13 @@ test('an ambiguous create failure stays unknown and the publication continues', 
   } finally { await run.app.close(); }
 });
 
-test('a publication follows every confirmed metric in one paced subscription batch', async () => {
-  const calls: number[] = [];
+test('a publication follows every confirmed metric across a cooldown', async () => {
   let follows = 0;
   globalThis.fetch = async (input, init) => {
     if (isCreate(input, init)) return created(`definition-${crypto.randomUUID()}`);
     return ++follows === 1 ? limited(1) : confirmed(init);
   };
-  const run = await fixture('self', 3, { subscribeUser: async (session, items) => { calls.push(items.length); return batchCreateUserSubscriptions(session, items); } });
+  const run = await fixture('self', 3);
   try {
     const started = await run.publish();
     assert.equal(started.statusCode, 202, started.body);
@@ -204,7 +202,6 @@ test('a publication follows every confirmed metric in one paced subscription bat
     assert.equal(started.json().job.completed, 3, 'Every create is final before the subscription batch starts.');
     const response = await finish(run.app, started);
     assert.equal(response.statusCode, 200, response.body);
-    assert.deepEqual(calls, [3]);
     assert.deepEqual(response.json().follow.subscriptions.map((row: { status: string }) => row.status), ['created', 'created', 'created']);
     assert.equal(follows, 4);
   } finally { await run.app.close(); }
@@ -306,3 +303,71 @@ test('job routes reject a missing owner before starting a job', async () => {
     assert.equal(repeated.json().id, run.request.commandId);
   } finally { await run.app.close(); }
 });
+
+test('an in-flight subscription has a durable prefix and leaves future follows unsent', async () => {
+  let follows = 0;
+  let release!: () => void;
+  const barrier = new Promise<void>(resolve => { release = resolve; });
+  let started!: () => void;
+  const dispatched = new Promise<void>(resolve => { started = resolve; });
+  globalThis.fetch = async (input, init) => {
+    if (isCreate(input, init)) return created(`definition-${crypto.randomUUID()}`);
+    if (++follows === 2) { started(); await barrier; }
+    return confirmed(init);
+  };
+  const run = await fixture('self', 3);
+  const pending = run.publish().then(response => response);
+  try {
+    await dispatched;
+    const receipt = (await run.read()).json();
+    assert.equal(receipt.publishing, true);
+    assert.deepEqual(receipt.follow.subscriptions.map((row: { status: string }) => row.status), ['created', 'unknown', 'not_attempted']);
+    assert.equal((await run.publish()).json().publishing, true);
+  } finally { release(); await pending; await run.app.close(); }
+});
+
+for (const kind of ['publish', 'undo', 'group_delete'] as const) {
+  test(`${kind} waits through successive provider cooldowns longer than an ordinary write deadline`, async t => {
+    const run = await fixture(kind === 'group_delete' ? 'group' : 'none', 1, {
+      ensureGroup: async () => ({ id: 'created-group', name: 'Audience', existedBefore: false }),
+      addMember: async () => {}, subscribe: async (_session, items) => items.map(item => ({ ...item, targetId: item.groupId, ok: true, alreadyExists: false })),
+    });
+    try {
+      if (kind !== 'publish') {
+        globalThis.fetch = async () => created('definition-to-undo');
+        assert.equal((await run.publish()).statusCode, 200);
+      }
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+      const sends: number[] = [];
+      globalThis.fetch = async (input, init) => {
+        if (kind === 'publish') assert.ok(isCreate(input, init));
+        else assert.equal(init?.method, 'DELETE');
+        sends.push(Date.now());
+        if (sends.length < 3) return limited(120);
+        return kind === 'publish' ? created('created-after-throttles') : new Response(null, { status: 204 });
+      };
+      let response = await (kind === 'publish' ? run.publish() : kind === 'undo' ? run.undo() : run.deleteGroup('created-group'));
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        assert.equal(response.statusCode, 202, response.body);
+        const { job } = response.json();
+        assert.equal(job.kind, kind);
+        assert.equal(sends.length, attempt);
+        const hold = job.retryAt - Date.now();
+        assert.ok(hold >= 120_000);
+        t.mock.timers.tick(hold - 1);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(sends.length, attempt);
+        t.mock.timers.tick(1);
+        await new Promise(resolve => setImmediate(resolve));
+        response = await run.app.inject(`/api/pulse/jobs/${job.id}`);
+      }
+      assert.equal(response.statusCode, 200, response.body);
+      assert.equal(sends.length, 3);
+      const receipt = response.json();
+      assert.deepEqual((await run.read()).json(), receipt);
+      if (kind === 'publish') assert.equal(receipt.items[0].definitionId, 'created-after-throttles');
+      if (kind === 'undo') assert.equal(receipt.items[0].undoStatus, 'deleted');
+      if (kind === 'group_delete') assert.equal(receipt.follow.group.deletion.status, 'deleted');
+    } finally { await run.app.close(); }
+  });
+}
