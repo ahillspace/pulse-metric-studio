@@ -415,8 +415,26 @@ export interface SubscriptionRecord {
 }
 
 export function normalizeSubscriptionEnvelope(data: unknown, expectedMetricId?: string): SubscriptionRecord[] {
-  const records = subscriptionRecords(data);
+  const records = subscriptionRows(data);
+  if (records instanceof PulseContractError) throw records;
   return records.map((record, index) => normalizeSubscriptionRecord(record, index, expectedMetricId));
+}
+
+/** A write response can confirm individual recipients even when another row is unusable. */
+function subscriptionConfirmations(data: unknown, metricId: string): { records: SubscriptionRecord[]; diagnostic?: string } {
+  const rows = subscriptionRows(data);
+  if (rows instanceof PulseContractError) return { records: [], diagnostic: rows.message };
+  const records: SubscriptionRecord[] = [];
+  let diagnostic: string | undefined;
+  for (const [index, row] of rows.entries()) {
+    try {
+      records.push(normalizeSubscriptionRecord(row, index, metricId));
+    } catch (error) {
+      if (!(error instanceof PulseContractError)) throw error;
+      diagnostic ??= error.message;
+    }
+  }
+  return { records, diagnostic };
 }
 
 export interface SubscriptionPage { subscriptions: SubscriptionRecord[]; nextPageToken: string | null }
@@ -502,6 +520,7 @@ export async function batchCreateSubscriptions(session: TableauSession, items: S
       report();
       const batch = recipients.slice(offset, offset + SUBSCRIPTION_REQUEST_LIMIT);
       let records: SubscriptionRecord[];
+      let confirmationDiagnostic: string | undefined;
       let alreadyExists = false;
       try {
         const data = await pacer.send(() => postJson<unknown>(session, `${PULSE}/subscriptions:batchCreate`, {
@@ -512,8 +531,7 @@ export async function batchCreateSubscriptions(session: TableauSession, items: S
           accept: 'application/vnd.tableau.pulse.subscriptionservice.v1.BatchCreateSubscriptionsResponse+json',
           timeoutMs: TABLEAU_MUTATION_TIMEOUT_MS,
         }));
-        try { records = normalizeSubscriptionEnvelope(data).filter(record => !record.metricId || record.metricId === metricId); }
-        catch { records = []; }
+        ({ records, diagnostic: confirmationDiagnostic } = subscriptionConfirmations(data, metricId));
       } catch (error) {
         if (error instanceof TableauError && error.status === 429) throw new SubscriptionBatchInterrupted(error, results, batch[0]!, batch);
         if (!(error instanceof TableauError) || error.kind === 'auth' || error.kind === 'network' || error.status >= 500) {
@@ -541,7 +559,7 @@ export async function batchCreateSubscriptions(session: TableauSession, items: S
       for (const item of batch) {
         const confirmed = identities.has(`${item.targetType}\u0000${item.targetId}`);
         results.push({ ...item, ok: confirmed, alreadyExists: confirmed && alreadyExists,
-          ...(!confirmed ? { unknown: true, error: 'Tableau did not confirm this submitted recipient. Check follow state before retrying.' } : {}),
+          ...(!confirmed ? { unknown: true, error: [confirmationDiagnostic, 'Tableau did not confirm this submitted recipient. Check follow state before retrying.'].filter(Boolean).join(' ') } : {}),
         });
       }
     }
@@ -783,35 +801,29 @@ function restCollectionRecords(data: unknown, plural: string, singular: string):
   });
 }
 
-function subscriptionRecords(data: unknown): Record<string, unknown>[] {
-  if (Array.isArray(data)) return recordArray(data, 'subscription');
-  if (!isRecord(data)) throw unsupportedContract('subscription', data);
+function subscriptionRows(data: unknown): unknown[] | PulseContractError {
+  if (Array.isArray(data)) return data;
+  if (!isRecord(data)) return unsupportedContract('subscription', data);
   if (Object.hasOwn(data, 'subscriptions')) {
     const subscriptions = data.subscriptions;
-    if (Array.isArray(subscriptions)) return recordArray(subscriptions, 'subscription');
+    if (Array.isArray(subscriptions)) return subscriptions;
     if (isRecord(subscriptions) && Object.hasOwn(subscriptions, 'subscription')) {
-      return recordLeaf(subscriptions.subscription, 'subscriptions.subscription');
+      return subscriptionLeaf(subscriptions.subscription, 'subscriptions.subscription');
     }
-    throw unsupportedContract('subscriptions', subscriptions);
+    return unsupportedContract('subscriptions', subscriptions);
   }
-  if (Object.hasOwn(data, 'subscription')) return recordLeaf(data.subscription, 'subscription');
-  throw unsupportedContract('subscription', data);
+  if (Object.hasOwn(data, 'subscription')) return subscriptionLeaf(data.subscription, 'subscription');
+  return unsupportedContract('subscription', data);
 }
 
-function recordLeaf(value: unknown, label: string): Record<string, unknown>[] {
-  if (Array.isArray(value)) return recordArray(value, label);
+function subscriptionLeaf(value: unknown, label: string): unknown[] | PulseContractError {
+  if (Array.isArray(value)) return value;
   if (isRecord(value)) return [value];
-  throw unsupportedContract(label, value);
+  return unsupportedContract(label, value);
 }
 
-function recordArray(values: unknown[], label: string): Record<string, unknown>[] {
-  return values.map((value, index) => {
-    if (!isRecord(value)) throw unsupportedContract(`${label} record ${index}`, value);
-    return value;
-  });
-}
-
-function normalizeSubscriptionRecord(record: Record<string, unknown>, index: number, expectedMetricId?: string): SubscriptionRecord {
+function normalizeSubscriptionRecord(record: unknown, index: number, expectedMetricId?: string): SubscriptionRecord {
+  if (!isRecord(record)) throw unsupportedContract(`subscription record ${index}`, record);
   const nestedSubscription = isRecord(record.subscription) ? record.subscription : undefined;
   const follower = firstRecord(
     record.follower,
@@ -879,7 +891,7 @@ function hasDirectFollowerIdentity(record: Record<string, unknown>): boolean {
   ].some((key) => Object.hasOwn(record, key));
 }
 
-function unsupportedContract(label: string, data: unknown): TableauError {
+function unsupportedContract(label: string, data: unknown): PulseContractError {
   return new PulseContractError(
     `Unsupported Pulse ${label} response shape`,
     boundedJson(data),
