@@ -390,7 +390,6 @@ test('follow state records every distinct group follower for the row summary, re
     ['metric-1'],
     {},
     dependencies({
-      // Four distinct followers, so the count cannot settle the metric before the list is read.
       followerCounts: async () => ({ countsByMetricId: { 'metric-1': 4 }, errorsByMetricId: {} }),
       listSubscriptions: async () => [
         { follower: { id: 'group-i-belong-to', type: 'GROUP' } },

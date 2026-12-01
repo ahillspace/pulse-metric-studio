@@ -34,7 +34,6 @@ test('follow details propagate revoked authentication after memberships were cac
     if (definitionId) return Response.json({ metrics: (definitionId === 'a' ? ['a-1'] : ['b-1', 'b-2']).map(id => ({ id, is_default: id.endsWith('-1') })) });
     const metricId = /\/metrics\/([ab]-\d)$/.exec(url.pathname)?.[1];
     if (metricId) return Response.json({ metric: { id: metricId, definition_id: metricId[0], is_default: metricId.endsWith('-1'), specification: { measurement_period: {}, filters: [], comparison: {} } } });
-    // Nonzero counts, so detail reads cannot settle from the count alone.
     if (url.pathname.endsWith('subscriptions:batchGetMetricFollowerCounts')) return Response.json({ counts: url.searchParams.get('metric_ids')!.split(',').map(id => ({ metric_id: id, count: 1 })) });
     assert.ok(url.pathname.endsWith('/subscriptions'), url.pathname);
     return Response.json({ subscriptions: [] });

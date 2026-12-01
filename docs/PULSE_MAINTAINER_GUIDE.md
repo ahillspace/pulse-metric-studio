@@ -319,7 +319,8 @@ Inventory visibility is separate from creation: a definition can be confirmed wh
 
 Author looks up the original command for the open draft and account after a disconnect or reload.
 The command can still be preparing when its receipt is absent.
-An admitted command returns its stored receipt for the same request, including while its job is running.
+An admitted command returns its stored receipt for the same reviewed request, even after the captured Tableau session ends or while the job is running.
+Starting a new write still requires the expected session and current publication permissions.
 A running receipt keeps the editor associated with that command.
 A different request under the same ID is rejected, and cleared history retains a compact ID and hash to prevent replay.
 Reviewing remaining work selects eligible unsent or conclusively rejected definitions and switches off optional following.
@@ -388,14 +389,13 @@ The retained inventory view shares one lazily acquired subscription discovery pa
 The app requests 100 records per page; this preference is not a documented Tableau maximum.
 Incomplete or unqualified site coverage falls back to requested metrics without automatically scanning the entire site.
 Each follow-detail request reads fresh follower counts once, after any refresh invalidation, and returns them with the relationships.
-A fresh count of zero settles a metric as not followed, and a count equal to the distinct followers already found settles it as complete; neither sends a subscription read.
-Counts never settle a metric that a mutation touched after the count was read, and personal-only scope still never reports group absence.
-A fresh count invalidates contradictory retained identities and complete site discovery.
+Tableau counts unique people in the audience, including people who follow through groups. [Tableau Pulse REST methods](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_pulse.htm)
+The subscription list contains individual users and groups, and an empty group can subscribe even when the audience count is zero.
+The app marks the list complete after it reads the final metric page or acquires complete, qualified coverage for that metric from discovery.
+When the audience count changes, the next detail read obtains fresh subscription evidence, including for metrics returned by an overlapping site discovery request.
 Targeted subscription reads accept omitted metric IDs and reject explicit IDs for another metric.
 Only a recipient reported for the requested metric can confirm a subscription write.
-Discovery followers a count disproves, including any beyond the count, are retired for that metric, so they never confirm absence or match a later count.
 A metric that a mutation touches while its request is running reports that followers changed while loading, with Load more, instead of evidence chosen before the write.
-Metrics without a usable count fall back to targeted subscription reads.
 A detail response without a usable count keeps a count the interface already holds, and its tooltip still explains why the fresh count failed.
 The shared `PULSE_FOLLOW_DETAIL_BATCH_LIMIT` sets the client detail batch, and the server derives its per-request subscription budget from it: one discovery page plus two pages per metric in a full batch.
 Targeted reads run with a small fixed concurrency, breadth first, so a full batch of single-page metrics completes in one request and a budget stop is spread evenly.
@@ -412,8 +412,6 @@ Absent site records remain unknown until site-negative coverage is qualified aga
 The default backend keeps site-negative qualification disabled.
 Personal-only queries cannot establish group or all-follower absence.
 Unchanged metric IDs and group reuse existing evidence; cached group identities support local reprojection.
-Summary and detail counts invalidate retained identities when they disagree, including identities retained through complete site discovery.
-A detail page that contradicts its count remains incomplete and can be read again.
 A same-count external replacement requires an explicit refresh.
 Follower-count requests send at most 100 metric IDs each; this is a local request-size bound, not a Tableau limit.
 A 400 or 414 response splits the batch in half and retries both halves, with a fixed number of extra sends per batch, so one rejected ID does not cost its neighbours their counts.
