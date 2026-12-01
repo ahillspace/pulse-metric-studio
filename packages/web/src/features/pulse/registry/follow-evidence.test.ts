@@ -317,6 +317,50 @@ test("pending inventory overlays reject detail superseded by a later mutation", 
   assert.equal(store.getState().followState?.userFollowsByMetricId.metric, true);
 });
 
+for (const finish of ["before-summary", "after-summary"] as const) for (const earlierCount of [1, undefined]) {
+  test(`a newer inventory summary retires details with count ${earlierCount} that finish ${finish}`, async () => {
+    const ids = Array.from({ length: 801 }, (_, i) => `m${i}`);
+    const last = ids.at(-1)!;
+    const firstBatchStarted = deferred<void>();
+    const releaseFirstBatches = deferred<void>();
+    const firstDetail = deferred<PulseFollowState>();
+    let detailReads = 0;
+    const store = fixture({ followState: async (batch, detail = true) => {
+      if (detail) return ++detailReads === 1 ? firstDetail.promise : state(batch, true, 2, false);
+      if (!batch.includes(last)) {
+        firstBatchStarted.resolve();
+        await releaseFirstBatches.promise;
+      }
+      return state(batch, false, 2);
+    } }, ids);
+    const loading = store.getState().activateContext(draft().context, "A", session);
+    await firstBatchStarted.promise;
+    // The last metric's count summary starts in the next wave, after its detail request.
+    const expanding = store.getState().refreshFollowState([last]);
+    assert.equal(detailReads, 1);
+    const earlier = state([last], true, 1, true);
+    if (earlierCount === undefined) {
+      delete earlier.followerCountsByMetricId[last];
+      earlier.availabilityByMetricId[last]!.followerCountStatus = "unavailable";
+    }
+    if (finish === "before-summary") {
+      firstDetail.resolve(earlier);
+      await expanding;
+      assert.equal(store.getState().followState?.userFollowsByMetricId[last], true);
+    }
+    releaseFirstBatches.resolve();
+    await loading;
+    assert.equal(store.getState().followState?.followerCountsByMetricId[last], 2);
+    assert.equal(store.getState().followState?.userFollowsByMetricId[last], undefined);
+    // Visible rows request missing details when the inventory finishes loading.
+    const visible = store.getState().ensureFollowState([last]);
+    if (finish === "after-summary") firstDetail.resolve(earlier);
+    await Promise.all([visible, expanding]);
+    assert.equal(store.getState().followState?.userFollowsByMetricId[last], false);
+    assert.equal(detailReads, 2);
+  });
+}
+
 for (const order of ["counts-first", "detail-first", "same-turn-counts-first", "same-turn-detail-first"] as const) {
   test(`inventory completion retains newest detail and settles loading: ${order}`, async () => {
     const counts = deferred<PulseFollowState>();

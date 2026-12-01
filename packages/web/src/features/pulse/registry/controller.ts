@@ -107,10 +107,16 @@ export function createRegistryController(
   deletion: Pick<PulseApi, "previewDelete" | "delete"> = pulseApi,
 ) {
   const idsFor = (inventory: PulseInventoryResponse) => inventory.definitions.flatMap(definition => definition.metrics.map(metric => metric.metricId));
-  type MetricEvidence = { version: number; state: FollowState };
-  type DetailScope = { versions: Map<string, number>; countVersions: Map<string, number>; evidence: Map<string, MetricEvidence>; pending: Map<string, Promise<MetricEvidence | null>> };
+  type AudienceRead = { order: number; count: number };
+  type MetricEvidence = { version: number; order: number; state: FollowState };
+  const audienceChanged = (id: string, evidence: MetricEvidence, summary: AudienceRead | undefined) => {
+    const before = evidence.state.followerCountsByMetricId[id];
+    return summary !== undefined && summary.order > evidence.order && before !== summary.count;
+  };
+  let followReadOrder = 0;
+  type DetailScope = { overlappingSummaries: Map<string, AudienceRead>; versions: Map<string, number>; countVersions: Map<string, number>; evidence: Map<string, MetricEvidence>; pending: Map<string, Promise<MetricEvidence | null>> };
   type InventoryIdentity = { detailScope: DetailScope };
-  type InventoryRead = { identity: InventoryIdentity; promise: Promise<CachedInventory>; inventory?: PulseInventoryResponse; details: Map<string, MetricEvidence>; detailScope: DetailScope; countVersions: Map<string, number> };
+  type InventoryRead = { identity: InventoryIdentity; promise: Promise<CachedInventory>; inventory?: PulseInventoryResponse; detailScope: DetailScope; countVersions: Map<string, number> };
   type CachedInventory = { inventory: PulseInventoryResponse; followState: FollowState | null; loadedAt: number; operation: InventoryIdentity };
   const cache = new Map<string, CachedInventory>();
   const pending = new Map<string, InventoryRead>();
@@ -225,7 +231,7 @@ export function createRegistryController(
     const detailScopeFor = (scopeKey: string) => {
       let reads = detailScopes.get(scopeKey);
       if (!reads) {
-        reads = { versions: new Map(), countVersions: new Map(), evidence: new Map(), pending: new Map() };
+        reads = { overlappingSummaries: new Map(), versions: new Map(), countVersions: new Map(), evidence: new Map(), pending: new Map() };
         detailScopes.set(scopeKey, reads);
       }
       pruneDetailScopes();
@@ -240,6 +246,7 @@ export function createRegistryController(
         reads.versions.set(id, (reads.versions.get(id) ?? 0) + 1);
         reads.evidence.delete(id);
         reads.pending.delete(id);
+        reads.overlappingSummaries.delete(id);
       }
     };
     const withoutCounts = (state: FollowState | null, ids: string[]) => {
@@ -268,7 +275,7 @@ export function createRegistryController(
       base = fenceCounts(operation.detailScope, operation.countVersions, base);
       const states: FollowState[] = [];
       const ids: string[] = [];
-      for (const [id, evidence] of operation.details) {
+      for (const [id, evidence] of operation.detailScope.evidence) {
         if (evidenceCurrent(scope, operation.detailScope, id, evidence.version)) {
           states.push(evidence.state);
           ids.push(id);
@@ -276,7 +283,7 @@ export function createRegistryController(
       }
       return ids.length ? replaceFollowDetails(base, mergeFollowStates(states), ids) : base;
     };
-    const readFollowState = async (scope: ReturnType<typeof capture>, metricIds: string[], refresh = false, continueCoverage = false) => {
+    const readFollowState = async (scope: ReturnType<typeof capture>, metricIds: string[], refresh = false, continueCoverage = false): Promise<FollowState | null> => {
       if (!scope.context || sessionOwnerKey(scope.owner) !== sessionOwnerKey(get().owner)) return null;
       const ids = [...new Set(metricIds)];
       const reads = detailScopeFor(scope.key);
@@ -285,7 +292,9 @@ export function createRegistryController(
       for (let offset = 0; offset < missing.length; offset += PULSE_FOLLOW_DETAIL_BATCH_LIMIT) {
         const batch = missing.slice(offset, offset + PULSE_FOLLOW_DETAIL_BATCH_LIMIT);
         const versions = new Map(batch.map(id => [id, reads.versions.get(id) ?? 0]));
+        let order: number;
         const request = detailRequest(async () => {
+          order = ++followReadOrder;
           const valid = batch.filter(id => evidenceCurrent(scope, reads, id, versions.get(id)!));
           if (!valid.length) return null;
           try {
@@ -309,13 +318,16 @@ export function createRegistryController(
           const version = versions.get(id)!;
           const requestForMetric = request.then(result => {
             if (!result || !evidenceCurrent(scope, reads, id, version)) return null;
-            const evidence = { version, state: selectFollowMetrics(result, [id]) };
-            reads.evidence.set(id, evidence);
+            const evidence = { version, order, state: selectFollowMetrics(result, [id]) };
+            if (!audienceChanged(id, evidence, reads.overlappingSummaries.get(id))) reads.evidence.set(id, evidence);
             return evidence;
           });
           reads.pending.set(id, requestForMetric);
           void requestForMetric.finally(() => {
-            if (reads.pending.get(id) === requestForMetric) reads.pending.delete(id);
+            if (reads.pending.get(id) === requestForMetric) {
+              reads.pending.delete(id);
+              reads.overlappingSummaries.delete(id);
+            }
             pruneDetailScopes();
           }).catch(() => {});
         }
@@ -323,16 +335,23 @@ export function createRegistryController(
       const requested = ids.map(id => reads.pending.get(id) ?? Promise.resolve(reads.evidence.get(id) ?? null));
       const resolved = await Promise.all(requested);
       const accepted: Array<{ id: string; evidence: MetricEvidence }> = [];
+      const expired: string[] = [];
       for (const [index, evidence] of resolved.entries()) {
         const id = ids[index]!;
-        if (evidence && evidenceCurrent(scope, reads, id, evidence.version)) accepted.push({ id, evidence });
+        if (!evidence || !evidenceCurrent(scope, reads, id, evidence.version)) continue;
+        if (reads.evidence.get(id) === evidence) accepted.push({ id, evidence });
+        else expired.push(id);
+      }
+      if (expired.length && current(scope)) {
+        // Reacquire details invalidated by a newer audience count. Metrics a mutation
+        // or refresh superseded above must stay with their own replacement request.
+        const currentIds = [...accepted.map(entry => entry.id), ...expired];
+        const replacement = await readFollowState(scope, currentIds);
+        return currentIds.length === ids.length ? replacement : null;
       }
       if (!accepted.length) return null;
       const result = mergeFollowStates(accepted.map(({ evidence }) => evidence.state));
       const validIds = accepted.map(({ id }) => id);
-      const operation = pending.get(scope.key);
-      if (operation?.detailScope === reads)
-        for (const { id, evidence } of accepted) operation.details.set(id, evidence);
       const saved = cache.get(scope.key);
       if (saved?.operation.detailScope === reads)
         retain(scope.key, { ...saved, followState: replaceFollowDetails(saved.followState, result, validIds) });
@@ -482,7 +501,7 @@ export function createRegistryController(
           }
           detailScopes.delete(scope.key);
           const detailScope = detailScopeFor(scope.key);
-          operation = { identity: { detailScope }, promise: undefined!, details: new Map(), detailScope, countVersions: new Map() };
+          operation = { identity: { detailScope }, promise: undefined!, detailScope, countVersions: new Map() };
           const read = operation;
           read.promise = (async (): Promise<CachedInventory> => {
             const inventory = rebaseInventory(scope.key, await get().trackProviderOperation(() => transport.inventory(scope.context!, scope.owner, options), scope.owner));
@@ -504,6 +523,7 @@ export function createRegistryController(
               const batches = Array.from({ length: Math.ceil(Math.min(800, ids.length - offset) / 200) },
                 (_, index) => ids.slice(offset + index * 200, offset + (index + 1) * 200));
               await Promise.all(batches.map(async (batch) => {
+                const order = ++followReadOrder;
                 for (const id of batch) read.countVersions.set(id, detailScope.countVersions.get(id) ?? 0);
                 let state: FollowState;
                 try { state = await get().trackProviderOperation(() => transport.followState(batch, false, scope.owner), scope.owner); }
@@ -514,9 +534,20 @@ export function createRegistryController(
                     availability.followerIdsStatus = "not_requested";
                   }
                 }
+                // A later summary wave can cover metrics the user already expanded.
+                // Compare audience observations in request order, including details still in transit.
+                if (detailScopes.get(scope.key) === detailScope) {
+                  for (const [id, count] of Object.entries(state.followerCountsByMetricId)) {
+                    if (read.countVersions.get(id) !== (detailScope.countVersions.get(id) ?? 0)) continue;
+                    const summary = { order, count };
+                    const evidence = detailScope.evidence.get(id);
+                    if (evidence && audienceChanged(id, evidence, summary)) supersedeDetails(scope, [id]);
+                    if (detailScope.pending.has(id)) detailScope.overlappingSummaries.set(id, summary);
+                  }
+                }
                 states.push(state);
                 if (current(scope) && pending.get(scope.key) === read)
-                  set({ followState: overlayDetails(scope, read, mergeFollowStates([...(get().followState ? [get().followState!] : []), ...states])) });
+                  set({ followState: overlayDetails(scope, read, replaceFollowMetrics(get().followState, state, batch)) });
               }));
             }
             const completed = result(overlayDetails(scope, read, ids.length ? mergeFollowStates(states) : null));
