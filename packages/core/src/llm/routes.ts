@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import '@fastify/sensible';
+import { z } from 'zod';
 import {
   LlmProfileWriteSchema,
   type LlmProtocol,
@@ -40,21 +41,13 @@ export function registerLlmRoutes(
 
   app.get('/api/llm/status', async () => service.status());
   app.get('/api/llm/profiles', async () => ({ profiles: await service.listProfiles() }));
-  app.get('/api/llm/setup/:protocol/models', async (request) => {
-    const protocol = setupProtocol(request);
-    const { command } = request.query as { command?: unknown };
-    if (command !== undefined && (typeof command !== 'string' || command.length > 1000 || /[\r\n\0]/.test(command))) throw app.httpErrors.badRequest('Invalid CLI command.');
-    return service.listSetupModels(protocol, command as string | undefined);
-  });
+  app.post('/api/llm/setup/:protocol/models', async (request) =>
+    service.listSetupModels(setupProtocol(request), setupCommand(request)));
+  app.post('/api/llm/setup/:protocol/status', async (request) =>
+    service.setupStatus(setupProtocol(request), setupCommand(request)));
 
-  app.get('/api/llm/setup/:protocol/status', async (request) => {
-    const protocol = setupProtocol(request);
-    const { command } = request.query as { command?: unknown };
-    if (command !== undefined && (typeof command !== 'string' || command.length > 1000 || /[\r\n\0]/.test(command))) throw app.httpErrors.badRequest('Invalid CLI command.');
-    return service.setupStatus(protocol, command as string | undefined);
-  });
-
-  app.get('/api/llm/profiles/:id/models', async (request) => {
+  app.post('/api/llm/profiles/:id/models', async (request) => {
+    if (!emptyBody.safeParse(request.body).success) throw app.httpErrors.badRequest('Expected an empty model discovery request.');
     const id = String((request.params as { id?: string }).id ?? '');
     if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(id)) throw app.httpErrors.badRequest('Invalid provider profile id.');
     return service.listModels(id);
@@ -117,6 +110,14 @@ export function registerLlmRoutes(
       });
     });
   }
+}
+
+const emptyBody = z.strictObject({});
+const setupBody = z.strictObject({ command: z.string().max(1000).regex(/^[^\u0000-\u0008\u000a-\u001f\u007f]*$/).optional() });
+function setupCommand(request: FastifyRequest): string | undefined {
+  const parsed = setupBody.safeParse(request.body);
+  if (!parsed.success) throw request.server.httpErrors.badRequest('Invalid CLI setup request.');
+  return parsed.data.command;
 }
 
 function setupProtocol(request: FastifyRequest): LlmProtocol {

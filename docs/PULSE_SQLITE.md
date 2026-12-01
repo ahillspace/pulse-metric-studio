@@ -11,7 +11,7 @@ See the [maintainer guide](PULSE_MAINTAINER_GUIDE.md) for operation flows and tr
 
 | State | Owner and lifetime |
 |---|---|
-| `pulse_workspaces`, `pulse_publish_runs`, `pulse_publish_items` | Pulse repository; durable authoring and publication evidence |
+| `pulse_workspaces`, `pulse_publish_runs`, `pulse_publish_items`, `pulse_retired_commands` | Pulse repository; durable authoring and publication evidence |
 | `connections` | Core Tableau session store; durable connection metadata and credential location |
 | `llm_profiles` | Core AI profile store; durable provider configuration and secret references |
 | `settings` | Core settings helpers; active connection, active provider, readiness, and credential replacement and retirement records |
@@ -83,6 +83,8 @@ Selecting a datasource restores its configuration through the backend.
 | Column | Purpose |
 |---|---|
 | `id` | Stable publication command ID and receipt ID |
+| `draft_id`, `expected_revision`, `preview_fingerprint` | Original reviewed request, recoverable independently of later draft edits |
+| `stage`, `rejection` | Prepared intent, active validation, rejected command, or admitted publication |
 | `request_hash` | Rejects reuse of a command ID for different input; null only for imported historical runs |
 | `connection_id`, `server_url`, `site_id` | Owning connection; missing historical coordinates remain unknown |
 | `user_id` | Acting Tableau principal at publication time; unknown for imported records |
@@ -91,6 +93,14 @@ Selecting a datasource restores its configuration through the backend.
 | `site_content_url` | Original Tableau site content URL for publication links; null when unknown |
 | `created_at`, `finished_at` | Admission and completion times; missing completion can indicate interruption |
 | `follow_receipt_json` | Follow mode, captured self recipient, and versioned group, membership, and per-item subscription outcomes |
+
+A prepared command records the approved request under the draft and authenticated account before dispatch can start.
+The renderer waits for this local commit before submitting the command for publication.
+The same run row becomes an admitted receipt in the transaction that inserts its intended items and checks the draft revision.
+Activity lists admitted receipts.
+Author can also recover an unadmitted command for its current draft and account.
+On restart, validation interrupted before admission is a rejection and an unfinished admitted receipt retains its committed item outcomes.
+A recovered command never starts writes on lookup.
 
 The follow receipt distinguishes created, reused, failed, unknown, skipped, and unattempted effects.
 It contains the identifiers and diagnostics needed to explain the optional follow workflow.
@@ -174,6 +184,10 @@ Migration version 2 deletes records from the legacy `pulse_drafts` and `drafts` 
 Current `pulse_workspaces` documents, receipt tables, connections, and settings remain intact.
 Migration version 3 adds nullable audience and site content URL columns while preserving existing receipts.
 Older receipts retain null values instead of inferred names or site URLs.
+Version 4 adds command identity and stage to publication runs, with existing rows classified as admitted receipts.
+Older receipts lack the original reviewed draft identity, so they remain available through Activity without attaching them to an editor.
+A cleared receipt leaves its command ID and request hash in `pulse_retired_commands`, which prevents subsequent dispatch.
+Deleting a draft retires its unadmitted commands and preserves admitted receipts.
 Historical publication archives remain readable.
 The [migration tests](../packages/pulse/src/persistence/migrations.test.ts) cover these preservation boundaries in temporary SQLite databases.
 

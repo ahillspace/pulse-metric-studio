@@ -8,13 +8,17 @@ import { BusyLabel, Modal } from "../components/ui";
 import { createPublishedPreviewCache, PublishedMetrics } from "./PublishedMetrics";
 import { sessionOwnerKey } from "../shell/session-events";
 import { ConfirmUndo } from "../activity/ConfirmUndo";
+import { ConfirmGroupDeletion } from "../activity/ConfirmGroupDeletion";
 import { TableauDiagnosticDetails } from "../components/TableauDiagnosticDetails";
 import { publicationFollowProblems } from "../publication-follow";
 
-export function PublicationResult({ receipt, onClose, onActivity }: {
+export function PublicationResult({ receipt, notice = null, onClose, onActivity, onReviewRemaining }: {
   receipt: PulsePublishReceipt;
+  /** What a stopped publication left unsent. */
+  notice?: string | null;
   onClose: () => void;
   onActivity: () => void;
+  onReviewRemaining?: () => void;
 }) {
   const session = useConnection((state) => state.session);
   const activity = useActivity();
@@ -47,18 +51,19 @@ export function PublicationResult({ receipt, onClose, onActivity }: {
     [receipt.unknownCount, "unconfirmed"],
     [receipt.unattemptedCount, "not sent"],
   ].filter(([count]) => Number(count) > 0) as Array<[number, string]>;
-  const errors = [linkError, activity.undoReceiptId === receipt.id ? activity.undoError : null, activity.groupReceiptId === receipt.id ? activity.groupError : null];
+  const errors = [notice, linkError, activity.undoReceiptId === receipt.id ? activity.undoError : null, activity.groupReceiptId === receipt.id ? activity.groupError : null];
   if (confirmUndo) return <ConfirmUndo receipt={receipt} busy={activity.undoBusy} disabled={!canUndo || !connected || busy}
+    job={activity.job} onCancelJob={() => void activity.cancelJob()}
     onCancel={() => setConfirmUndo(false)} onConfirm={() => void activity.undo(receipt.id).then(() => setConfirmUndo(false))} />;
-  if (confirmGroup) return <Modal title={`Delete "${audience}" group?`} onClose={busy ? undefined : () => setConfirmGroup(false)} actions={<>
-    <button className="btn" disabled={busy} onClick={() => setConfirmGroup(false)}>Cancel</button>
-    <button className="btn danger" disabled={busy || !connected} onClick={() => void activity.deleteGroup(receipt.id, group.id!).then(() => setConfirmGroup(false))}><BusyLabel busy={activity.groupBusy} idle="Delete group" active="Deleting..." /></button>
-  </>}><p>Delete this group, its memberships, and its subscriptions from Tableau. Metrics remain.</p><p>This cannot be undone.</p></Modal>;
+  if (confirmGroup) return <ConfirmGroupDeletion name={audience} busy={busy} deleting={activity.groupBusy && activity.groupReceiptId === receipt.id} disabled={!connected}
+    job={activity.job} onCancelJob={() => void activity.cancelJob()}
+    onCancel={() => setConfirmGroup(false)} onConfirm={() => void activity.deleteGroup(receipt.id, group.id!).then(() => setConfirmGroup(false))} />;
   return <Modal title="Publication results" className="pulse-publication-result" onClose={busy ? undefined : onClose} actions={<>
     <button className="btn" disabled={!pulseUrl} onClick={() => {
       if (!pulseUrl) return;
       void openTableauUrl(pulseUrl).catch((error: unknown) => setLinkError(error instanceof Error ? error.message : "Could not open Tableau Pulse."));
     }}>View in Pulse</button>
+    {onReviewRemaining && <button className="btn" disabled={busy} onClick={onReviewRemaining}>Review remaining metrics</button>}
     <button className="btn" onClick={onActivity}>View in Activity</button>
     <button className="btn danger" disabled={!canUndo || !connected || busy} onClick={() => setConfirmUndo(true)}><BusyLabel busy={activity.undoBusy} idle="Undo Publication" active="Undoing..." /></button>
     {mode === "group" && <button className="btn danger" disabled={!canDeleteGroup || !connected || busy} onClick={() => setConfirmGroup(true)}>{group.deletion?.status === "deleted" ? "Group deleted" : `Delete "${audience}" Group`}</button>}
@@ -80,6 +85,7 @@ export function PublicationResult({ receipt, onClose, onActivity }: {
       {item.undoDiagnostic?.code || item.undoDiagnostic?.status ? `${item.undoDiagnostic.code ?? item.undoDiagnostic.status}: ` : ""}{item.undoDiagnostic?.message}
       {item.undoStatus === "unknown" && " Check Tableau before retrying."}
     </p>)}
+    {onReviewRemaining && <p>Review remaining metrics selects only unsent or eligible rejected definitions in this draft and sets following to No follow. You can review those changes before publishing.</p>}
     {receipt.publishing && <p role="status">Publication is still in progress.</p>}
     {failures.length > 0 && <ul className="pulse-result-errors">{failures.map((item) => <li key={item.itemIndex}>
       <strong>{item.name}</strong><span>{item.creationStatus === "unknown" ? "Unconfirmed" : item.creationStatus === "not_attempted" ? "Not sent" : "Failed"}</span>

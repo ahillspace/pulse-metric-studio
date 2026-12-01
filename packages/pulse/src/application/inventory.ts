@@ -14,6 +14,7 @@ import {
 } from '../pulse/pulse-client.js';
 import {
   metricDefinitionId,
+  metricIdentityConflict,
   metricSpecification,
 } from '../pulse/metric-facts.js';
 
@@ -171,9 +172,9 @@ export async function getExistingMetrics(
           let metric: PulseExactMetric;
           const listedMetric = summary as PulseExactMetric;
           const listedDefinitionId = metricDefinitionId(listedMetric);
-          const listedSiteId = listedMetric.site_id ?? listedMetric.site?.id;
-          if ((listedDefinitionId && listedDefinitionId !== definitionId) || (listedSiteId && listedSiteId !== session.siteId)) {
-            failures.push({ definitionId, metricId, stage: 'parse_metric', diagnostic: { message: 'Pulse metric inventory record does not match its definition and site.' } });
+          const conflict = metricIdentityConflict(listedMetric, metricId, definitionId, session.siteId);
+          if (conflict) {
+            failures.push({ definitionId, metricId, stage: 'parse_metric', diagnostic: { message: `Pulse metric inventory record has conflicting ${conflict} identity.` } });
             return null;
           }
           try {
@@ -192,23 +193,9 @@ export async function getExistingMetrics(
             return null;
           }
           try {
-            const returnedMetricId = pulseMetricId(metric);
-            if (returnedMetricId && returnedMetricId !== metricId) {
-              throw new Error(
-                `Exact metric endpoint returned ${returnedMetricId} for ${metricId}.`,
-              );
-            }
-            const returnedDefinitionId = metricDefinitionId(metric);
-            const returnedSiteId = metric.site_id ?? metric.site?.id;
-            if (returnedSiteId && returnedSiteId !== session.siteId) throw new Error('Pulse metric belongs to a different site.');
-            if (
-              !returnedDefinitionId ||
-              returnedDefinitionId !== definitionId
-            ) {
-              throw new Error(
-                `Exact metric ${metricId} belongs to definition ${returnedDefinitionId || 'unknown'}.`,
-              );
-            }
+            const conflict = metricIdentityConflict(metric, metricId, definitionId, session.siteId);
+            if (conflict) throw new Error(`Exact metric ${metricId} has conflicting ${conflict} identity.`);
+            if (!metricDefinitionId(metric)) throw new Error(`Exact metric ${metricId} is missing its definition identifier.`);
             options.capture?.(definition, metric, definitionAcquiredAt.get(inventory) ?? Date.now());
             return exactMetricVariant(
               metricId,
@@ -373,10 +360,6 @@ export function invalidatePulseDefinitionInventory(
 
 function definitionCacheKey(session: TableauSession): string {
   return sessionCacheKey(session);
-}
-
-function pulseMetricId(metric: PulseExactMetric): string {
-  return String(metric.id ?? metric.metadata?.id ?? '').trim();
 }
 
 function compareInventoryFailures(

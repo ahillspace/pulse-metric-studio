@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { clearSession, closeDb, config, setSession, type TableauSession } from '@pulse-metric-studio/core';
 import { registerPulseRoutes } from '@pulse-metric-studio/pulse';
-import { buildApp } from './app.js';
+import { authenticatedApp } from './testing/authenticated-app.js';
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-cached-deletion-'));
 config.dataDir = directory;
@@ -76,14 +76,15 @@ function provider(options: { partial?: boolean; deleteResponse?: (pathname: stri
       const metricId = url.searchParams.get('metric_id');
       if (metricId) assert.ok(/^[ab]-/.test(metricId), 'targeted subscriptions only enrich the selected datasource');
       assert.equal(url.searchParams.get('page_size'), '100');
-      return Response.json({ subscriptions: [] });
+      // Each metric's followers agree with the count of 3 that the count batch reports.
+      return Response.json({ subscriptions: metricId ? ['one', 'two', 'three'].map(user => ({ metric_id: metricId, follower: { user_id: `${metricId}-${user}` } })) : [] });
     }
     assert.fail(`Unexpected provider request ${url}`);
   };
   return { requests, changeExternally: () => { externallyChanged = true; } };
 }
 
-async function inventory(server: ReturnType<typeof buildApp>) {
+async function inventory(server: ReturnType<typeof authenticatedApp>) {
   const response = await server.inject('/api/pulse/existing-metrics?datasourceLuid=ds');
   assert.equal(response.statusCode, 200, response.body);
   return response.json();
@@ -91,7 +92,7 @@ async function inventory(server: ReturnType<typeof buildApp>) {
 
 test('real deletion uses displayed inventory, patches confirmed targets, and refreshes only on explicit demand', async () => {
   const fake = provider();
-  const server = buildApp({ registerPulseRoutes });
+  const server = authenticatedApp({ registerPulseRoutes });
   try {
     const displayed = await inventory(server);
     assert.deepEqual(displayed.definitions.map((definition: { definitionId: string }) => definition.definitionId), ['a', 'b']);
@@ -105,13 +106,13 @@ test('real deletion uses displayed inventory, patches confirmed targets, and ref
     const detailPayload = { metricIds, snapshotId: displayed.snapshotId, selectedGroupId: 'group', detail: true };
     const followState = await server.inject({ method: 'POST', url: '/api/pulse/follow-state', payload: detailPayload });
     assert.equal(followState.statusCode, 200, followState.body);
-    assert.equal(fake.requests.length - beforeDetails, 5, 'one site discovery page plus four targeted reads while negative site coverage is unqualified');
-    assert.deepEqual(followState.json().followerCountsByMetricId, {}, 'details do not repeat the initial counts');
-    assert.ok(Object.values(followState.json().availabilityByMetricId).every(value => (value as { followerCountStatus: string }).followerCountStatus === 'not_requested'));
+    assert.equal(fake.requests.length - beforeDetails, 6, 'one fresh count batch, one site discovery page, and four targeted reads while negative site coverage is unqualified');
+    assert.deepEqual(followState.json().followerCountsByMetricId, Object.fromEntries(metricIds.map(id => [id, 3])), 'details carry the counts read in the same request');
+    assert.ok(Object.values(followState.json().availabilityByMetricId).every(value => (value as { followerCountStatus: string }).followerCountStatus === 'available'));
     const beforeRepeatedDetails = fake.requests.length;
     const repeated = await server.inject({ method: 'POST', url: '/api/pulse/follow-state', payload: detailPayload });
     assert.equal(repeated.statusCode, 200, repeated.body);
-    assert.equal(fake.requests.length, beforeRepeatedDetails, 'the owned view retains subscription coverage');
+    assert.deepEqual(fake.requests.slice(beforeRepeatedDetails).map(({ pathname }) => pathname), ['/api/-/pulse/subscriptions:batchGetMetricFollowerCounts'], 'the owned view retains subscription coverage; only the count is refreshed');
     const selection = { context, snapshotId: displayed.snapshotId, definitionIds: ['a'], metricIds: ['a-default', 'a-variant', 'b-variant'] };
     const beforePreview = fake.requests.length;
     const preview = await server.inject({ method: 'POST', url: '/api/pulse/registry/delete-preview', payload: selection });
@@ -146,7 +147,7 @@ test('real deletion uses displayed inventory, patches confirmed targets, and ref
 
 test('cached execution retains confirmed deletion when a later variant fails', async () => {
   const fake = provider({ deleteResponse: pathname => pathname.endsWith('/metrics/b-variant') ? Response.json({ error: 'forbidden' }, { status: 403 }) : undefined });
-  const server = buildApp({ registerPulseRoutes });
+  const server = authenticatedApp({ registerPulseRoutes });
   try {
     const displayed = await inventory(server);
     const selection = { context, snapshotId: displayed.snapshotId, definitionIds: ['a'], metricIds: ['b-variant'] };
@@ -164,7 +165,7 @@ test('cached execution retains confirmed deletion when a later variant fails', a
 
 test('one immutable displayed snapshot supports multiple deletion batches before a single final refresh', async () => {
   const fake = provider();
-  const server = buildApp({ registerPulseRoutes });
+  const server = authenticatedApp({ registerPulseRoutes });
   try {
     const displayed = await inventory(server);
     const beforeReview = fake.requests.length;
@@ -194,7 +195,7 @@ test('one immutable displayed snapshot supports multiple deletion batches before
 
 test('uncertain cached execution stops remaining deletions without read revalidation', async () => {
   const fake = provider({ deleteResponse: pathname => pathname.endsWith('/definitions/a') ? Response.json({ error: 'interrupted' }, { status: 503 }) : undefined });
-  const server = buildApp({ registerPulseRoutes });
+  const server = authenticatedApp({ registerPulseRoutes });
   try {
     const displayed = await inventory(server);
     const selection = { context, snapshotId: displayed.snapshotId, definitionIds: ['a'], metricIds: ['b-variant'] };
@@ -210,7 +211,7 @@ test('uncertain cached execution stops remaining deletions without read revalida
 
 test('cached deletion validates context, snapshot identity, selection and fingerprints without provider lookups', async () => {
   const fake = provider();
-  const server = buildApp({ registerPulseRoutes });
+  const server = authenticatedApp({ registerPulseRoutes });
   try {
     const displayed = await inventory(server);
     const selection = { context, snapshotId: displayed.snapshotId, definitionIds: ['a'], metricIds: [] };
@@ -244,7 +245,7 @@ test('cached deletion validates context, snapshot identity, selection and finger
 
 test('snapshots cannot be reused by a replacement connection, principal or session', async () => {
   const fake = provider();
-  const server = buildApp({ registerPulseRoutes });
+  const server = authenticatedApp({ registerPulseRoutes });
   try {
     const displayed = await inventory(server);
     const selection = { context, snapshotId: displayed.snapshotId, definitionIds: ['a'], metricIds: [] };
@@ -269,7 +270,7 @@ test('snapshots cannot be reused by a replacement connection, principal or sessi
 
 test('partial cached definitions require explicit acknowledgement and never authorize unknown IDs', async () => {
   const fake = provider({ partial: true });
-  const server = buildApp({ registerPulseRoutes });
+  const server = authenticatedApp({ registerPulseRoutes });
   try {
     const displayed = await inventory(server);
     assert.equal(displayed.definitions[0].inventoryStatus, 'partial');

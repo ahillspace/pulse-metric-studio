@@ -6,6 +6,9 @@ import {
   type PulseAuthorProposal,
   type PulseDraftRecord,
   type PulsePublishPlan,
+  type PulsePublicationAttempt,
+  type PublishPulseDraftRequest,
+  type PulseMutationJobStatus,
 } from "@pulse-metric-studio/shared";
 import {
   createAuthorController,
@@ -96,7 +99,12 @@ function fixture(
       followMode: "none",
       issues: [],
     }),
+    preparePublication: async (draftId: string, request: PublishPulseDraftRequest): Promise<PulsePublicationAttempt> => ({ draftId, request, state: "prepared" }),
+    readPublication: async (): Promise<PulsePublicationAttempt | null> => null,
+    abandonPublication: async (): Promise<PulsePublicationAttempt | null> => null,
+    watchPublication: async () => receipt(),
     publish: async () => receipt(),
+    cancelJob: async (): Promise<never> => { throw new Error("No publication is running."); },
     ...overrides,
   };
   const store = createAuthorController(
@@ -308,7 +316,7 @@ test("a lost publication response refreshes its attempted datasource without cle
   pending.reject(new Error("Response lost"));
   await publishing;
   assert.deepEqual(invalidated, [draft("a").context]);
-  assert.ok(store.getState().entries.a.publishCommandId);
+  assert.ok(store.getState().entries.a.pendingPublication);
   assert.match(store.getState().entries.a.publishError ?? "", /unconfirmed/);
   assert.equal(store.getState().entries.a.receipt, null);
 });
@@ -700,9 +708,14 @@ test("saved revision is reviewed and local edits invalidate publication", async 
   assert.equal(published, 0);
 });
 
-test("uncertain HTTP publication reuses the command ID when explicitly checked again", async (t) => {
+test("checking an uncertain publication reads the original receipt without another dispatch", async (t) => {
   const commands: string[] = [];
+  let saved: PulsePublicationAttempt | null = null;
+  let available = false;
   const { store } = fixture({
+    readPublication: async () => available ? saved : null,
+    preparePublication: async (draftId: string, request: PublishPulseDraftRequest) =>
+      saved = { draftId, request, state: "prepared" },
     publish: async (_id: string, input: { commandId: string }) => {
       commands.push(input.commandId);
       if (commands.length === 1) throw new Error("Response lost");
@@ -717,9 +730,10 @@ test("uncertain HTTP publication reuses the command ID when explicitly checked a
     activeEditor(store.getState())?.publishError ?? "",
     /unconfirmed/,
   );
-  await store.getState().publishReviewed();
-  assert.equal(commands.length, 2);
-  assert.equal(commands[0], commands[1]);
+  available = true;
+  Object.assign(saved!, { state: "admitted", receipt: receipt() });
+  await store.getState().checkPublication();
+  assert.equal(commands.length, 1);
   assert.equal(activeEditor(store.getState())?.receipt?.id, "receipt");
 });
 
@@ -798,6 +812,11 @@ test("uncertain publication checks the original reviewed command after edits and
   const commands: unknown[] = [];
   const { store } = fixture(
     {
+      readPublication: async (_id: string, _owner: unknown, commandId?: string) => {
+        if (!connected || connected.sessionGeneration === 1) return null;
+        if (commandId) assert.equal(commandId, (commands[0] as PublishPulseDraftRequest).commandId);
+        return { draftId: "a", request: commands[0], state: "admitted", receipt: receipt() };
+      },
       publish: async (_id: string, input: unknown) => {
         commands.push(input);
         if (commands.length === 1) throw new Error("Lost response");
@@ -815,8 +834,9 @@ test("uncertain publication checks the original reviewed command after edits and
   store.getState().closePreview();
   await store.getState().reviewPublication();
   await store.getState().publishReviewed();
-  assert.equal(commands.length, 2);
-  assert.deepEqual(commands[0], commands[1]);
+  assert.equal(commands.length, 1);
+  connected = { ...session, sessionGeneration: 2 };
+  await store.getState().checkPublication();
   assert.equal(
     activeEditor(store.getState())?.document.digestAudience,
     "New unsaved edits",
@@ -873,8 +893,12 @@ test("catalog refreshes ignore older responses and source changes", async (t) =>
   assert.equal(activeEditor(store.getState())?.catalog?.datasourceLuid, "b");
 });
 
-test("publication revision rejection clears approval retry state without losing edits", async (t) => {
+test("durable rejection before admission clears approval retry state without losing edits", async (t) => {
+  let attempt: PulsePublicationAttempt | null = null;
   const { store } = fixture({
+    preparePublication: async (draftId: string, request: PublishPulseDraftRequest) =>
+      attempt = { draftId, request, state: "prepared" },
+    readPublication: async () => attempt && { ...attempt, state: "rejected", message: "Saved draft changed; review again" },
     publish: async () => {
       throw new PulseApiError(
         "Saved draft changed; review again",
@@ -887,7 +911,7 @@ test("publication revision rejection clears approval retry state without losing 
   await store.getState().openDraft("a");
   await store.getState().reviewPublication();
   await store.getState().publishReviewed();
-  assert.equal(activeEditor(store.getState())?.publishCommandId, null);
+  assert.equal(activeEditor(store.getState())?.pendingPublication, null);
   assert.match(
     activeEditor(store.getState())?.publishError ?? "",
     /review again/,
@@ -978,4 +1002,170 @@ test("same-owner permission metadata refresh does not discard an already request
   await opening; await loaded;
   assert.equal(reads, 1);
   assert.equal(activeEditor(store.getState())?.catalog?.datasourceLuid, "a");
+});
+
+function publishJobStatus(overrides: Partial<PulseMutationJobStatus> = {}): PulseMutationJobStatus {
+  return { id: "publish-job", kind: "publish", state: "running", total: 4, completed: 1, throttled: true, retryAt: 60_000, serverTime: 0, stopReason: null, ...overrides };
+}
+
+test("a throttled publication shows its progress and Cancel stops it with a stopped notice", async (t) => {
+  const pending = deferred<ReturnType<typeof receipt>>();
+  const reported = deferred<void>();
+  const cancels: string[] = [];
+  const { store } = fixture({
+    publish: async (_id: string, _input: unknown, observe?: (status: PulseMutationJobStatus) => void) => {
+      observe?.(publishJobStatus());
+      reported.resolve();
+      return pending.promise;
+    },
+    cancelJob: async (id: string) => { cancels.push(id); return publishJobStatus({ state: "stopping", stopReason: "cancelled" }); },
+  });
+  t.after(() => store.getState().dispose());
+  await store.getState().openDraft("a");
+  await store.getState().reviewPublication();
+  const publishing = store.getState().publishReviewed();
+  await reported.promise;
+  assert.deepEqual(
+    (({ kind, total, completed, throttled }) => ({ kind, total, completed, throttled }))(store.getState().entries.a.publishJob!),
+    { kind: "publish", total: 4, completed: 1, throttled: true },
+  );
+  await store.getState().cancelPublish();
+  assert.deepEqual(cancels, ["publish-job"]);
+  assert.equal(store.getState().entries.a.publishJob?.stopping, true);
+  const stopped = receipt();
+  stopped.items.push({ ...stopped.items[0], itemIndex: 1, name: "Profit", creationStatus: "not_attempted", definitionId: null, metricId: null, resolutionStatus: "pending",
+    diagnostic: { message: "Not sent: the publication stopped before this metric." } } as any);
+  stopped.unattemptedCount = 1;
+  stopped.items.push({ ...stopped.items[1], itemIndex: 2, name: "Revenue", creationStatus: "unknown", diagnostic: { message: "Tableau lost contact after dispatch." } });
+  stopped.unknownCount = 1;
+  pending.resolve(stopped);
+  await publishing;
+  const entry = store.getState().entries.a;
+  assert.equal(entry.publishJob, null, "progress goes away once the publication answers");
+  assert.equal(entry.receipt?.id, "receipt");
+  assert.equal(entry.receipt?.items[2].creationStatus, "unknown");
+  assert.equal(entry.publishNotice, "The publication was cancelled. Some publication steps were not sent. Review the item and follow results.");
+  assert.equal(entry.publishError, null);
+  store.getState().closeReceipt();
+  assert.equal(store.getState().entries.a.publishNotice, null);
+});
+
+test("a publication that reached its time limit says so, and one that finished before Cancel took effect does not", async (t) => {
+  for (const [stopReason, unsent, expected] of [
+    ["time_limit", true, "The publication stopped after 2 hours. Some publication steps were not sent. Review the item and follow results."],
+    ["cancelled", false, null],
+  ] as const) {
+    const { store } = fixture({
+      publish: async (_id: string, _input: unknown, observe?: (status: PulseMutationJobStatus) => void) => {
+        observe?.(publishJobStatus({ state: "stopping", stopReason }));
+        const result = receipt();
+        if (unsent) result.unattemptedCount = 1;
+        return result;
+      },
+    });
+    t.after(() => store.getState().dispose());
+    await store.getState().openDraft("a");
+    await store.getState().reviewPublication();
+    await store.getState().publishReviewed();
+    assert.equal(store.getState().entries.a.publishNotice, expected, stopReason);
+  }
+});
+
+test("a publication cancel the server does not confirm is reported and can be pressed again", async (t) => {
+  const pending = deferred<ReturnType<typeof receipt>>();
+  const reported = deferred<void>();
+  let reject = true;
+  const { store } = fixture({
+    publish: async (_id: string, _input: unknown, observe?: (status: PulseMutationJobStatus) => void) => {
+      observe?.(publishJobStatus());
+      reported.resolve();
+      return pending.promise;
+    },
+    cancelJob: async () => {
+      if (reject) throw new Error("The desktop service is unavailable.");
+      return publishJobStatus({ state: "stopping", stopReason: "cancelled" });
+    },
+  });
+  t.after(() => store.getState().dispose());
+  await store.getState().openDraft("a");
+  await store.getState().reviewPublication();
+  const publishing = store.getState().publishReviewed();
+  await reported.promise;
+  await store.getState().cancelPublish();
+  assert.match(store.getState().entries.a.publishJob?.cancelError ?? "", /not confirmed.*desktop service is unavailable/);
+  assert.equal(store.getState().entries.a.publishJob?.stopping, false);
+  reject = false;
+  await store.getState().cancelPublish();
+  assert.equal(store.getState().entries.a.publishJob?.stopping, true);
+  pending.resolve(receipt());
+  await publishing;
+});
+
+test("a partial receipt keeps the original command until publication settles", async (t) => {
+  const partial = { ...receipt(), publishing: true, finishedAt: null };
+  const { store } = fixture({ publish: async () => partial });
+  t.after(() => store.getState().dispose());
+  await store.getState().openDraft("a");
+  await store.getState().reviewPublication();
+  await store.getState().publishReviewed();
+  assert.ok(activeEditor(store.getState())?.pendingPublication, "a running receipt cannot unlock a second publication");
+});
+
+test("a transport authentication rejection retains the unresolved publication", async (t) => {
+  const { store } = fixture({ publish: async () => {
+    throw new PulseApiError("Reauthenticate the application", 403, "application_authentication_required");
+  } });
+  t.after(() => store.getState().dispose());
+  await store.getState().openDraft("a");
+  await store.getState().reviewPublication();
+  await store.getState().publishReviewed();
+  assert.ok(activeEditor(store.getState())?.pendingPublication, "an earlier admitted command may still be running");
+});
+
+test("a recovered job that expired reads the final durable receipt without resubmission", async (t) => {
+  const request = { commandId: crypto.randomUUID(), expectedRevision: 1, previewFingerprint: "original" };
+  const reads: Array<string | undefined> = [];
+  let watches = 0;
+  const { store } = fixture({
+    readPublication: async (draftId: string, _owner: unknown, id?: string) => {
+      reads.push(id);
+      return reads.length === 1
+        ? { draftId, request, state: "preparing", jobId: request.commandId }
+        : { draftId, request, state: "admitted", receipt: receipt(request.commandId) };
+    },
+    watchPublication: async (id: string) => {
+      assert.equal(id, request.commandId);
+      watches++;
+      throw new PulseApiError("This batch expired.", 404, "job_not_found");
+    },
+    publish: async () => assert.fail("Recovery must not dispatch any publication"),
+  });
+  t.after(() => store.getState().dispose());
+  await store.getState().openDraft("a");
+  assert.deepEqual(reads, [undefined, request.commandId]);
+  assert.equal(watches, 1);
+  assert.equal(activeEditor(store.getState())?.pendingPublication, null);
+  assert.equal(activeEditor(store.getState())?.receipt?.id, request.commandId);
+});
+
+test("a competing editor recovers the publication that won preparation for this draft", async (t) => {
+  let winner: PulsePublicationAttempt | null = null;
+  const readIds: Array<string | undefined> = [];
+  const { store } = fixture({
+    readPublication: async (_id: string, _owner: unknown, id?: string) => {
+      readIds.push(id);
+      return id === undefined || id === winner?.request.commandId ? winner : null;
+    },
+    preparePublication: async () => {
+      throw new PulseApiError("A publication is pending.", 409, "publication_busy");
+    },
+    publish: async () => assert.fail("the losing editor must never publish"),
+  });
+  t.after(() => store.getState().dispose());
+  await store.getState().openDraft("a");
+  await store.getState().reviewPublication();
+  winner = { draftId: "a", state: "prepared", request: { commandId: crypto.randomUUID(), previewFingerprint: "other review", expectedRevision: 1 } };
+  await store.getState().publishReviewed();
+  assert.deepEqual(readIds, [undefined, undefined]);
+  assert.deepEqual(activeEditor(store.getState())?.pendingPublication, winner.request);
 });

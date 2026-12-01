@@ -7,6 +7,20 @@ import {
 import type { PulseOwner } from '@pulse-metric-studio/shared';
 import { PulseApplicationError } from './errors.js';
 
+export type ExpectedSessionOwner = PulseOwner & { userId: string; sessionGeneration: number };
+
+export function verifyExpectedSession(owner?: ExpectedSessionOwner) {
+  const session = getSession();
+  if (owner) {
+    const context = session && getSessionContext(session);
+    if (!session || !context || !isSessionCurrent(session) || owner.connectionId !== context.connectionId ||
+      owner.sessionGeneration !== context.generation || owner.serverUrl !== session.serverUrl ||
+      owner.siteId !== session.siteId || owner.userId !== session.userId)
+      throw new PulseApplicationError('tableau_context_changed', 'The Tableau session changed before this request started. Retry from the current connection.', 409);
+  }
+  return session;
+}
+
 export function requirePulseOwner(
   owner: PulseOwner,
   session = getSession(),

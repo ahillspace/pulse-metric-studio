@@ -12,8 +12,9 @@ process.env.PULSE_METRIC_STUDIO_DATA_DIR = dataDir;
 const sessions = await import('./session.js');
 const { closeDb } = await import('../db/index.js');
 const { registerTableauRoutes } = await import('./routes.js');
-const { tableauFetch, getJson, getTableauThrottleStatus, DEFAULT_MAX_RESPONSE_BYTES, MAX_CONCURRENT_TABLEAU_REQUESTS } = await import('./rest-client.js');
+const { TableauMutationStoppedError, tableauFetch, getJson, getTableauThrottleStatus, DEFAULT_MAX_RESPONSE_BYTES, MAX_CONCURRENT_TABLEAU_REQUESTS } = await import('./rest-client.js');
 const { patSignin } = await import('./signin.js');
+const { runTableauMutationJob } = await import('./mutation-pacing.js');
 
 test.after(() => { sessions.clearSession(); closeDb(); rmSync(dataDir, { recursive: true, force: true }); });
 
@@ -587,5 +588,27 @@ for (const newerRetryAfter of ['36', '0'] as const) {
       await results;
       await f.close();
     }
+  });
+}
+
+for (const reason of ['cancelled', 'time_limit'] as const) {
+  test(`a mutation job stopped by ${reason} during authentication refresh cannot dispatch its write again`, async () => {
+    const f = await fixture();
+    const controller = new AbortController();
+    f.hold();
+    try {
+      const write = runTableauMutationJob({
+        signal: controller.signal, throttled() {}, total() {}, completed() {},
+      }, () => tableauFetch(f.session, '/reviewed-mutation', { method: 'POST' }));
+      await until(() => f.pending.length === 1);
+      reject(f.pending[0]!);
+      await until(() => f.signinPending);
+      controller.abort(reason);
+      f.releaseSignin();
+      await assert.rejects(write, (error: unknown) =>
+        error instanceof TableauMutationStoppedError && !error.sent && error.reason === reason);
+      assert.deepEqual(f.requests.filter(r => r.path === '/reviewed-mutation').map(r => r.token), ['old']);
+      assert.equal(f.session.token, 'token-1', 'The shared sign-in completed.');
+    } finally { f.releaseSignin(); await f.close(); }
   });
 }

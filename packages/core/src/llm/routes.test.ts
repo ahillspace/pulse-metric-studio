@@ -146,7 +146,7 @@ test('LLM model route returns the shared OpenCode model catalog', async () => {
   registerLlmRoutes(app, { service });
   await app.ready();
   try {
-    const response = await app.inject({ method: 'GET', url: '/api/llm/profiles/opencode/models' });
+    const response = await app.inject({ method: 'POST', url: '/api/llm/profiles/opencode/models', payload: {} });
     assert.equal(response.statusCode, 200);
     assert.equal(requestedId, 'opencode');
     assert.deepEqual(response.json(), {
@@ -166,7 +166,7 @@ test('LLM model route rejects invalid profile IDs before catalog lookup', async 
   registerLlmRoutes(app, { service });
   await app.ready();
   try {
-    const response = await app.inject({ method: 'GET', url: '/api/llm/profiles/not%20valid/models' });
+    const response = await app.inject({ method: 'POST', url: '/api/llm/profiles/not%20valid/models', payload: {} });
     assert.equal(response.statusCode, 400);
   } finally {
     await app.close();
@@ -275,4 +275,33 @@ test('LLM profile validation requires an explicit OpenCode model', () => {
   });
   assert.equal(result.success, false);
   if (!result.success) assert.equal(result.error.issues.some((issue) => issue.path[0] === 'model'), true);
+});
+
+test('model and setup probes accept explicit validated POST bodies and preserve launcher arguments', async () => {
+  const calls: unknown[][] = [];
+  const service = {
+    listSetupModels: async (...args: unknown[]) => { calls.push(args); return {}; },
+    setupStatus: async (...args: unknown[]) => { calls.push(args); return {}; },
+    listModels: async (...args: unknown[]) => { calls.push(args); return {}; },
+  } as unknown as LlmProviderService;
+  const app = Fastify();
+  await app.register(sensible);
+  registerLlmRoutes(app, { service });
+  const command = 'custom-cli --profile "test account" --config "sample mcp.json"';
+  try {
+    for (const url of ['/api/llm/setup/codex-cli/status', '/api/llm/setup/codex-cli/models', '/api/llm/profiles/saved/models']) {
+      for (const headers of [{}, { origin: 'https://unrelated.example' }]) {
+        assert.equal((await app.inject({ url, headers })).statusCode, 404);
+      }
+      for (const payload of [{ command: 12 }, { unused: 'value' }, []]) {
+        assert.equal((await app.inject({ method: 'POST', url, payload })).statusCode, 400);
+      }
+    }
+    assert.deepEqual(calls, []);
+    for (const action of ['status', 'models']) {
+      assert.equal((await app.inject({ method: 'POST', url: '/api/llm/setup/codex-cli/' + action, payload: { command } })).statusCode, 200);
+    }
+    assert.equal((await app.inject({ method: 'POST', url: '/api/llm/profiles/saved/models', payload: {} })).statusCode, 200);
+    assert.deepEqual(calls, [['codex-cli', command], ['codex-cli', command], ['saved']]);
+  } finally { await app.close(); }
 });

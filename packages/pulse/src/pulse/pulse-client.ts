@@ -414,9 +414,27 @@ export interface SubscriptionRecord {
   };
 }
 
-export function normalizeSubscriptionEnvelope(data: unknown): SubscriptionRecord[] {
-  const records = subscriptionRecords(data);
-  return records.map((record, index) => normalizeSubscriptionRecord(record, index));
+export function normalizeSubscriptionEnvelope(data: unknown, expectedMetricId?: string): SubscriptionRecord[] {
+  const records = subscriptionRows(data);
+  if (records instanceof PulseContractError) throw records;
+  return records.map((record, index) => normalizeSubscriptionRecord(record, index, expectedMetricId));
+}
+
+/** A write response can confirm individual recipients even when another row is unusable. */
+function subscriptionConfirmations(data: unknown, metricId: string): { records: SubscriptionRecord[]; diagnostic?: string } {
+  const rows = subscriptionRows(data);
+  if (rows instanceof PulseContractError) return { records: [], diagnostic: rows.message };
+  const records: SubscriptionRecord[] = [];
+  let diagnostic: string | undefined;
+  for (const [index, row] of rows.entries()) {
+    try {
+      records.push(normalizeSubscriptionRecord(row, index, metricId));
+    } catch (error) {
+      if (!(error instanceof PulseContractError)) throw error;
+      diagnostic ??= error.message;
+    }
+  }
+  return { records, diagnostic };
 }
 
 export interface SubscriptionPage { subscriptions: SubscriptionRecord[]; nextPageToken: string | null }
@@ -426,11 +444,11 @@ export async function listSubscriptionPage(session: TableauSession, input: { met
   if (input.userId) query.set('user_id', input.userId);
   if (input.pageToken) query.set('page_token', input.pageToken);
   const data = await withTableauOperation('subscriptions', () => getJson<unknown>(session, `${PULSE}/subscriptions?${query}`));
-  const subscriptions = normalizeSubscriptionEnvelope(data);
+  const subscriptions = normalizeSubscriptionEnvelope(data, input.metricId);
   const next = isRecord(data) ? data.next_page_token : undefined;
   if (next !== undefined && next !== '' && (typeof next !== 'string' || !next.trim())) throw new TableauError('Pulse follower inventory has an invalid continuation.', 502);
   if (!input.metricId && subscriptions.some(record => !record.metricId)) throw new TableauError('Site subscriptions require metric identifiers.', 502);
-  return { subscriptions: subscriptions.map(record => input.metricId ? { ...record, metricId: record.metricId ?? input.metricId } : record), nextPageToken: typeof next === 'string' && next ? next : null };
+  return { subscriptions, nextPageToken: typeof next === 'string' && next ? next : null };
 }
 export async function listSubscriptionsForMetric(session: TableauSession, metricId: string): Promise<SubscriptionRecord[]> {
   const subscriptions: SubscriptionRecord[] = [], tokens = new Set<string>();
@@ -502,6 +520,7 @@ export async function batchCreateSubscriptions(session: TableauSession, items: S
       report();
       const batch = recipients.slice(offset, offset + SUBSCRIPTION_REQUEST_LIMIT);
       let records: SubscriptionRecord[];
+      let confirmationDiagnostic: string | undefined;
       let alreadyExists = false;
       try {
         const data = await pacer.send(() => postJson<unknown>(session, `${PULSE}/subscriptions:batchCreate`, {
@@ -512,8 +531,7 @@ export async function batchCreateSubscriptions(session: TableauSession, items: S
           accept: 'application/vnd.tableau.pulse.subscriptionservice.v1.BatchCreateSubscriptionsResponse+json',
           timeoutMs: TABLEAU_MUTATION_TIMEOUT_MS,
         }));
-        try { records = normalizeSubscriptionEnvelope({ subscriptions: subscriptionRecords(data).filter((record) => record.metric_id === undefined || record.metric_id === metricId) }); }
-        catch { records = []; }
+        ({ records, diagnostic: confirmationDiagnostic } = subscriptionConfirmations(data, metricId));
       } catch (error) {
         if (error instanceof TableauError && error.status === 429) throw new SubscriptionBatchInterrupted(error, results, batch[0]!, batch);
         if (!(error instanceof TableauError) || error.kind === 'auth' || error.kind === 'network' || error.status >= 500) {
@@ -541,7 +559,7 @@ export async function batchCreateSubscriptions(session: TableauSession, items: S
       for (const item of batch) {
         const confirmed = identities.has(`${item.targetType}\u0000${item.targetId}`);
         results.push({ ...item, ok: confirmed, alreadyExists: confirmed && alreadyExists,
-          ...(!confirmed ? { unknown: true, error: 'Tableau did not confirm this submitted recipient. Check follow state before retrying.' } : {}),
+          ...(!confirmed ? { unknown: true, error: [confirmationDiagnostic, 'Tableau did not confirm this submitted recipient. Check follow state before retrying.'].filter(Boolean).join(' ') } : {}),
         });
       }
     }
@@ -566,7 +584,24 @@ export async function deleteSubscription(session: TableauSession, subscriptionId
   await deleteReq(session, `${PULSE}/subscriptions/${encodeURIComponent(subscriptionId)}`);
 }
 
-export const FOLLOWER_COUNT_BATCH_LIMIT = 200;
+/**
+ * Local bound on metric IDs per follower-count GET; it is not a documented Tableau limit.
+ * The IDs travel in the query string, and 100 UUIDs with separators keep the request
+ * line near 4 KB, comfortably inside the 8 KB request-line ceilings common to proxies.
+ */
+export const FOLLOWER_COUNT_BATCH_LIMIT = 100;
+
+/**
+ * Extra sends allowed per original batch while halving a rejected batch.
+ * Isolating one rejected ID in a full batch costs two sends per halving level,
+ * 2 * ceil(log2(100)) = 14, so one stale ID never costs its neighbours their counts.
+ * The budget is fixed so several rejected IDs cannot multiply requests; metrics
+ * still unresolved when it runs out keep the rejection as their diagnostic.
+ */
+export const FOLLOWER_COUNT_SPLIT_SENDS_PER_BATCH = 14;
+
+/** Statuses where the batch itself, not the service, was refused, so smaller batches can succeed. */
+const SPLITTABLE_FOLLOWER_COUNT_STATUSES = new Set([400, 414]);
 
 export interface FollowerCountBatchResult {
   countsByMetricId: Record<string, number>;
@@ -601,27 +636,61 @@ export async function batchGetFollowerCounts(
 ): Promise<FollowerCountBatchResult> {
   const uniqueMetricIds = [...new Set(metricIds.map((metricId) => String(metricId).trim()).filter(Boolean))];
   const result: FollowerCountBatchResult = { countsByMetricId: {}, errorsByMetricId: {} };
-  for (let index = 0; index < uniqueMetricIds.length; index += FOLLOWER_COUNT_BATCH_LIMIT) {
-    const batch = uniqueMetricIds.slice(index, index + FOLLOWER_COUNT_BATCH_LIMIT);
-    try {
-      const query = new URLSearchParams({ metric_ids: batch.join(',') });
-      const data = await getJson<unknown>(session,
-        `${PULSE}/subscriptions:batchGetMetricFollowerCounts?${query}`,
-        'application/vnd.tableau.pulse.subscriptionservice.v1.BatchGetMetricFollowerCountsResponse+json');
-      const counts = normalizeFollowerCountEnvelope(data);
+  const settle = (batch: string[], outcome: unknown) => {
+    if (!(outcome instanceof Error)) {
+      const counts = outcome as Record<string, number>;
       for (const metricId of batch) {
         if (Object.hasOwn(counts, metricId)) result.countsByMetricId[metricId] = counts[metricId]!;
         else result.errorsByMetricId[metricId] = {
           message: 'Tableau omitted this metric from the follower-count response.',
         };
       }
-    } catch (error) {
-      if (error instanceof TableauError && error.kind === 'auth') throw error;
-      const diagnostic = boundedProviderDiagnostic(error);
-      for (const metricId of batch) result.errorsByMetricId[metricId] = diagnostic;
+      return;
+    }
+    const diagnostic = boundedProviderDiagnostic(outcome);
+    for (const metricId of batch) result.errorsByMetricId[metricId] = diagnostic;
+  };
+  for (let index = 0; index < uniqueMetricIds.length; index += FOLLOWER_COUNT_BATCH_LIMIT) {
+    const batch = uniqueMetricIds.slice(index, index + FOLLOWER_COUNT_BATCH_LIMIT);
+    // Breadth-first halving spends the fixed budget evenly across rejected groups.
+    const queue: Array<{ batch: string[]; depth: number }> = [{ batch, depth: 0 }];
+    let splitSends = 0;
+    while (queue.length) {
+      const next = queue.shift()!;
+      const outcome = await sendFollowerCountBatch(session, next.batch, next.depth);
+      const splittable = outcome instanceof TableauError && SPLITTABLE_FOLLOWER_COUNT_STATUSES.has(outcome.status) && next.batch.length > 1;
+      if (!splittable || splitSends >= FOLLOWER_COUNT_SPLIT_SENDS_PER_BATCH) { settle(next.batch, outcome); continue; }
+      const middle = Math.ceil(next.batch.length / 2);
+      for (const half of [next.batch.slice(0, middle), next.batch.slice(middle)]) {
+        if (splitSends < FOLLOWER_COUNT_SPLIT_SENDS_PER_BATCH) { splitSends++; queue.push({ batch: half, depth: next.depth + 1 }); }
+        else settle(half, outcome);
+      }
     }
   }
   return result;
+}
+
+/** One provider send. Returns counts, or the recoverable error; authentication failures always throw. */
+async function sendFollowerCountBatch(session: TableauSession, batch: string[], splitDepth: number): Promise<Record<string, number> | Error> {
+  let data: unknown;
+  try {
+    const query = new URLSearchParams({ metric_ids: batch.join(',') });
+    data = await getJson<unknown>(session,
+      `${PULSE}/subscriptions:batchGetMetricFollowerCounts?${query}`,
+      'application/vnd.tableau.pulse.subscriptionservice.v1.BatchGetMetricFollowerCountsResponse+json');
+  } catch (error) {
+    const providerError = error instanceof TableauError ? error : undefined;
+    logTableauEvent({
+      event: 'tableau.follower_counts', batchSize: batch.length, splitDepth,
+      status: providerError && providerError.status >= 100 ? providerError.status : null,
+      ...(providerError?.providerCode ? { providerCode: providerError.providerCode } : {}),
+    });
+    if (providerError?.kind === 'auth') throw error;
+    return error instanceof Error ? error : new Error(String(error));
+  }
+  logTableauEvent({ event: 'tableau.follower_counts', batchSize: batch.length, status: 200, splitDepth });
+  try { return normalizeFollowerCountEnvelope(data); }
+  catch (error) { return error instanceof Error ? error : new Error(String(error)); }
 }
 
 export async function getTableauUserName(session: TableauSession, userId: string): Promise<string | null> {
@@ -732,35 +801,29 @@ function restCollectionRecords(data: unknown, plural: string, singular: string):
   });
 }
 
-function subscriptionRecords(data: unknown): Record<string, unknown>[] {
-  if (Array.isArray(data)) return recordArray(data, 'subscription');
-  if (!isRecord(data)) throw unsupportedContract('subscription', data);
+function subscriptionRows(data: unknown): unknown[] | PulseContractError {
+  if (Array.isArray(data)) return data;
+  if (!isRecord(data)) return unsupportedContract('subscription', data);
   if (Object.hasOwn(data, 'subscriptions')) {
     const subscriptions = data.subscriptions;
-    if (Array.isArray(subscriptions)) return recordArray(subscriptions, 'subscription');
+    if (Array.isArray(subscriptions)) return subscriptions;
     if (isRecord(subscriptions) && Object.hasOwn(subscriptions, 'subscription')) {
-      return recordLeaf(subscriptions.subscription, 'subscriptions.subscription');
+      return subscriptionLeaf(subscriptions.subscription, 'subscriptions.subscription');
     }
-    throw unsupportedContract('subscriptions', subscriptions);
+    return unsupportedContract('subscriptions', subscriptions);
   }
-  if (Object.hasOwn(data, 'subscription')) return recordLeaf(data.subscription, 'subscription');
-  throw unsupportedContract('subscription', data);
+  if (Object.hasOwn(data, 'subscription')) return subscriptionLeaf(data.subscription, 'subscription');
+  return unsupportedContract('subscription', data);
 }
 
-function recordLeaf(value: unknown, label: string): Record<string, unknown>[] {
-  if (Array.isArray(value)) return recordArray(value, label);
+function subscriptionLeaf(value: unknown, label: string): unknown[] | PulseContractError {
+  if (Array.isArray(value)) return value;
   if (isRecord(value)) return [value];
-  throw unsupportedContract(label, value);
+  return unsupportedContract(label, value);
 }
 
-function recordArray(values: unknown[], label: string): Record<string, unknown>[] {
-  return values.map((value, index) => {
-    if (!isRecord(value)) throw unsupportedContract(`${label} record ${index}`, value);
-    return value;
-  });
-}
-
-function normalizeSubscriptionRecord(record: Record<string, unknown>, index: number): SubscriptionRecord {
+function normalizeSubscriptionRecord(record: unknown, index: number, expectedMetricId?: string): SubscriptionRecord {
+  if (!isRecord(record)) throw unsupportedContract(`subscription record ${index}`, record);
   const nestedSubscription = isRecord(record.subscription) ? record.subscription : undefined;
   const follower = firstRecord(
     record.follower,
@@ -800,9 +863,15 @@ function normalizeSubscriptionRecord(record: Record<string, unknown>, index: num
     ?? nestedSubscription?.id
     ?? (record.subscriber_id && record.follower ? record.subscriber_id : undefined),
   );
+  const metric = firstRecord(record.metric);
+  const ids = [record.metric_id, nestedSubscription?.metric_id, metric?.id, firstRecord(metric?.metadata)?.id];
+  const metricId = expectedMetricId ?? stringValue(ids.find(value => value !== undefined));
+  if (ids.some(value => value !== undefined && (!metricId || stringValue(value) !== metricId))) {
+    throw new PulseContractError('Pulse subscription has conflicting or invalid metric identity.');
+  }
   return {
     ...(subscriptionId ? { id: subscriptionId } : {}),
-    ...(stringValue(record.metric_id ?? nestedSubscription?.metric_id ?? (isRecord(record.metric) ? record.metric.id ?? (isRecord(record.metric.metadata) ? record.metric.metadata.id : undefined) : undefined)) ? { metricId: stringValue(record.metric_id ?? nestedSubscription?.metric_id ?? (isRecord(record.metric) ? record.metric.id ?? (isRecord(record.metric.metadata) ? record.metric.metadata.id : undefined) : undefined)) } : {}),
+    ...(metricId ? { metricId } : {}),
     follower: { id, type, ...(name ? { name } : {}) },
   };
 }
@@ -822,7 +891,7 @@ function hasDirectFollowerIdentity(record: Record<string, unknown>): boolean {
   ].some((key) => Object.hasOwn(record, key));
 }
 
-function unsupportedContract(label: string, data: unknown): TableauError {
+function unsupportedContract(label: string, data: unknown): PulseContractError {
   return new PulseContractError(
     `Unsupported Pulse ${label} response shape`,
     boundedJson(data),

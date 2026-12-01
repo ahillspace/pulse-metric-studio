@@ -318,7 +318,7 @@ test('preserves partial results when one exact source cannot resolve', async () 
   assert.equal(forkPlanHttpStatus(summary), 207);
 });
 
-test('a get-or-create response describing the metric differently still yields the created variant', async () => {
+test('a contradictory definition preserves reuse evidence and withholds the inventory row', async () => {
   const summary = await new PulseForkPlanService(dependencies({
     getOrCreate: async () => ({ metricId: 'fork-1', created: false, raw: { metric: { id: 'fork-1', definition_id: 'another-definition' } } }),
   })).forkMetrics(session, {
@@ -331,7 +331,9 @@ test('a get-or-create response describing the metric differently still yields th
   assert.equal(summary.existing, 1);
   assert.equal(summary.failed, 0);
   assert.equal(summary.results[0]?.status, 'existing');
-  assert.equal(summary.results[0]?.metric?.metricId, 'fork-1');
+  assert.equal(summary.results[0]?.metricId, 'fork-1');
+  assert.equal(summary.results[0]?.metric, undefined);
+  assert.equal(summary.results[0]?.reconciliationStatus, 'failed');
   assert.equal(forkPlanHttpStatus(summary), 200);
 });
 
