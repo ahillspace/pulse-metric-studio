@@ -114,8 +114,8 @@ export async function readCoverageCounts(session: TableauSession, metricIds: str
       if (observation.value !== count) {
         for (const view of store.views.values()) {
           if (!view.metricIds.has(id)) continue;
-          // The first count after pages were acquired without one establishes a new baseline.
-          if (observation.value !== undefined || view.targeted.has(id) || view.site.pages > 0 || view.site.pending) {
+          // Pages begun in this view after the count arrives will already reflect its new baseline.
+          if (view.targeted.has(id) || view.site.pages > 0 || view.site.pending) {
             discardSubscriptionEvidence(view, id);
           }
         }

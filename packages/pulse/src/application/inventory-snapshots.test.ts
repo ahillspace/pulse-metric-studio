@@ -177,3 +177,31 @@ for (const withInitialView of [true, false]) {
     assert.equal(olderResult.followerCountsByMetricId.metric, 2, 'the older summary cannot restore the superseded count');
   });
 }
+
+for (const qualified of [true, false]) {
+  test(`discovery that starts after an audience change keeps its group evidence (qualified: ${qualified})`, async () => {
+    let count = 1;
+    const pages: string[] = [];
+    const dependencies: SubscriptionDependencies = { ...defaultDependencies, siteNegativeCoverageQualified: qualified,
+      followerCounts: async () => ({ countsByMetricId: { metric: count }, errorsByMetricId: {} }),
+      listSubscriptionPage: async (_session, { metricId }) => {
+        pages.push(metricId ?? 'site');
+        if (metricId) throw new Error('Targeted subscription read failed.');
+        return { subscriptions: [{ metricId: 'metric', follower: { id: count === 1 ? 'Previous' : 'Fresh', type: 'GROUP' } }], nextPageToken: null };
+      },
+    };
+    const read = async () => {
+      const inventory = await loadPulseInventory(session, owner.datasourceLuid);
+      return getFollowState(session, 'user', [], ['metric'], { detail: true, selectedGroupId: 'Fresh', snapshotId: inventory.snapshotId }, dependencies);
+    };
+    assert.deepEqual((await read()).groupFollowerIdsByMetricId.metric, ['Previous']);
+    count = 2;
+    const before = pages.length;
+    const result = await read();
+    assert.equal(result.followerCountsByMetricId.metric, 2);
+    assert.deepEqual(result.groupFollowerIdsByMetricId.metric, ['Fresh']);
+    assert.equal(result.groupFollowsByMetricId.metric, true);
+    assert.equal(result.availabilityByMetricId.metric?.followerIdsStatus, qualified ? 'available' : 'partial');
+    assert.deepEqual(pages.slice(before), qualified ? ['site'] : ['site', 'metric']);
+  });
+}
