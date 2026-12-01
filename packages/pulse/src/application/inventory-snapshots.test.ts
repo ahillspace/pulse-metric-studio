@@ -4,6 +4,10 @@ import { clearSession, setSession, type TableauSession } from '@pulse-metric-stu
 import { clearInventoryCache } from './inventory.js';
 import { getPulseInventorySnapshot, loadPulseInventory } from './inventory-snapshots.js';
 import { PulseApplicationError } from './errors.js';
+import { getFollowState } from './subscriptions.js';
+import { invalidateSubscriptionCoverage } from './subscription-coverage.js';
+import { defaultDependencies, type SubscriptionDependencies } from './registry-dependencies.js';
+import type { FollowerCountBatchResult } from '../pulse/pulse-client.js';
 
 const originalFetch = globalThis.fetch;
 const session: TableauSession = {
@@ -88,3 +92,88 @@ test('owner-state eviction starts a unique revision lifetime', async () => {
   assert.notEqual(first.lifetimeId, replacement.lifetimeId);
   assert.equal(replacement.revision, 1);
 });
+
+for (const change of ['audience', 'mutation'] as const) {
+  test(`an evicted follower view cannot report stale subscriptions after ${change} invalidation`, async () => {
+    let begin!: () => void, finish!: () => void;
+    const loading = new Promise<void>(resolve => { begin = resolve; });
+    const held = new Promise<void>(resolve => { finish = resolve; });
+    let count = 1, targeted = 0;
+    const dependencies: SubscriptionDependencies = { ...defaultDependencies,
+      followerCounts: async () => ({ countsByMetricId: { metric: count }, errorsByMetricId: {} }),
+      listSubscriptionPage: async (_session, { metricId }) => {
+        if (!metricId) return { subscriptions: [], nextPageToken: null };
+        const first = ++targeted === 1;
+        if (first) { begin(); await held; }
+        const ids = first ? ['Alice'] : count === 1 ? ['Bob'] : ['Bob', 'Carol'];
+        return { subscriptions: ids.map(id => ({ metricId, follower: { id, type: 'USER' as const } })), nextPageToken: null };
+      },
+    };
+    const read = (snapshotId: string) => getFollowState(session, 'user', [], ['metric'], { detail: true, snapshotId }, dependencies);
+    let latest = await loadPulseInventory(session, owner.datasourceLuid);
+    const stale = read(latest.snapshotId);
+    await loading;
+    for (let i = 0; i < 8; i++) {
+      latest = await loadPulseInventory(session, owner.datasourceLuid);
+      await read(latest.snapshotId);
+    }
+    if (change === 'mutation') invalidateSubscriptionCoverage(session, ['metric']);
+    else {
+      count = 2;
+      const summary = await getFollowState(session, 'user', [], ['metric'], { detail: false }, dependencies);
+      assert.equal(summary.followerCountsByMetricId.metric, count);
+    }
+    const fresh = await read(latest.snapshotId);
+    finish();
+    await assert.rejects(stale, { code: 'follower_view_expired', statusCode: 409 });
+    assert.deepEqual(fresh.userFollowerIdsByMetricId?.metric, count === 1 ? ['Bob'] : ['Bob', 'Carol']);
+    const before = targeted;
+    assert.deepEqual(await read(latest.snapshotId), fresh);
+    assert.equal(targeted, before, 'the still-retained view keeps its complete subscriptions');
+  });
+}
+
+for (const withInitialView of [true, false]) {
+  test(`an overlapping older count cannot seed stale evidence in a new view (initial view: ${withInitialView})`, async () => {
+    let count = 1, ids = ['Alice'];
+    let nextCount: Promise<FollowerCountBatchResult> | undefined;
+    let targeted = 0;
+    const dependencies: SubscriptionDependencies = { ...defaultDependencies,
+      followerCounts: async () => {
+        if (nextCount) {
+          const pending = nextCount;
+          nextCount = undefined;
+          return pending;
+        }
+        return { countsByMetricId: { metric: count }, errorsByMetricId: {} };
+      },
+      listSubscriptionPage: async (_session, { metricId }) => {
+        if (!metricId) return { subscriptions: [], nextPageToken: null };
+        targeted++;
+        return { subscriptions: ids.map(id => ({ metricId, follower: { type: 'USER' as const, id } })), nextPageToken: null };
+      },
+    };
+    const read = (snapshotId?: string) => getFollowState(session, 'user', [], ['metric'], { detail: Boolean(snapshotId), snapshotId }, dependencies);
+    if (withInitialView) await read((await loadPulseInventory(session, owner.datasourceLuid)).snapshotId);
+    let finishOlder!: (value: FollowerCountBatchResult) => void;
+    nextCount = new Promise(resolve => { finishOlder = resolve; });
+    const older = read();
+    count = 2;
+    ids = ['Bob', 'Carol'];
+    assert.equal((await read()).followerCountsByMetricId.metric, 2);
+    const laterView = await loadPulseInventory(session, owner.datasourceLuid);
+    let finishNewView!: (value: FollowerCountBatchResult) => void;
+    nextCount = new Promise(resolve => { finishNewView = resolve; });
+    const pending = read(laterView.snapshotId);
+    finishOlder({ countsByMetricId: { metric: 1 }, errorsByMetricId: {} });
+    const olderResult = await older;
+    finishNewView({ countsByMetricId: {}, errorsByMetricId: { metric: { message: 'Count unavailable.' } } });
+    assert.deepEqual((await pending).userFollowerIdsByMetricId?.metric, ['Bob', 'Carol']);
+    ids = ['Dana'];
+    count = 1;
+    const before = targeted;
+    assert.deepEqual((await read(laterView.snapshotId)).userFollowerIdsByMetricId?.metric, ['Dana']);
+    assert.equal(targeted, before + 1);
+    assert.equal(olderResult.followerCountsByMetricId.metric, 2, 'the older summary cannot restore the superseded count');
+  });
+}
