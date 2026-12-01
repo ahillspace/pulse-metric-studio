@@ -178,60 +178,58 @@ test('a full detail batch completes in one request with bounded concurrent reads
   assert.equal(result.userFollowsByMetricId['metric-8'], false);
 });
 
-test('a fresh zero follower count settles a metric as not followed without reading subscriptions', async () => {
-  const session = fixture(), calls: string[] = [];
+test('a zero audience and unavailable subscription page leave group absence unknown', async () => {
   const dependencies: SubscriptionDependencies = { ...isolated,
-    followerCounts: async () => ({ countsByMetricId: { a: 0, b: 0 }, errorsByMetricId: {} }),
-    listSubscriptionPage: async (_session, input) => { calls.push(input.metricId ?? 'site'); return { subscriptions: [], nextPageToken: null }; },
+    followerCounts: async () => ({ countsByMetricId: { a: 0 }, errorsByMetricId: {} }),
+    listSubscriptionPage: async (_session, { metricId }) => {
+      if (metricId) throw new Error('Subscription read failed.');
+      return { subscriptions: [], nextPageToken: null };
+    },
   };
-  const result = await getFollowState(session, 'user', [], ['a', 'b'], { detail: true }, dependencies);
-  assert.deepEqual(calls, [], 'no discovery or targeted read is needed');
-  for (const id of ['a', 'b']) {
-    assert.equal(result.userFollowsByMetricId[id], false);
-    assert.equal(result.groupFollowsByMetricId[id], false);
-    assert.deepEqual(result.userFollowerIdsByMetricId[id], []);
-    assert.equal(result.availabilityByMetricId[id]?.relationshipStatus, 'available');
-    assert.equal(result.availabilityByMetricId[id]?.followerCountStatus, 'available');
-    assert.equal(result.availabilityByMetricId[id]?.canLoadMore, false);
-  }
-  assert.deepEqual(result.errors, []);
-  const personal = await getFollowState(session, 'user', [], ['a'], { detail: true, personalOnly: true }, dependencies);
-  assert.equal(personal.userFollowsByMetricId.a, false);
-  assert.equal(personal.groupFollowsByMetricId.a, undefined, 'personal-only scope still never reports group absence');
+  const result = await getFollowState(fixture(), 'user', [], ['a'], { detail: true, selectedGroupId: 'empty-team' }, dependencies);
+  assert.equal(result.followerCountsByMetricId.a, 0);
+  assert.equal(result.availabilityByMetricId.a?.followerIdsStatus, 'unavailable');
+  assert.equal(result.groupFollowsByMetricId.a, undefined);
+  assert.equal(result.availabilityByMetricId.a?.canLoadMore, true);
 });
 
-test('a zero count overrides retained coverage because it is newer evidence', async () => {
-  const session = fixture(); let count: number | undefined; let reads = 0;
+test('a first audience count refreshes targeted subscriptions that were loaded without a count', async () => {
+  const session = fixture();
+  let count: number | undefined;
+  const calls: string[] = [];
   const dependencies: SubscriptionDependencies = { ...isolated,
     followerCounts: async (_session, metricIds) => count === undefined ? isolated.followerCounts(_session, metricIds) : { countsByMetricId: { a: count }, errorsByMetricId: {} },
-    listSubscriptionPage: async (_session, input) => { reads++; return { subscriptions: input.metricId ? [{ metricId: 'a', follower: { id: 'user', type: 'USER' } }] : [], nextPageToken: null }; },
+    listSubscriptionPage: async (_session, { metricId }) => {
+      calls.push(metricId ?? 'site');
+      const subscriptions = metricId && count === undefined ? [{ metricId, follower: { id: 'user', type: 'USER' as const } }] : [];
+      return { subscriptions, nextPageToken: null };
+    },
   };
   const first = await getFollowState(session, 'user', [], ['a'], { detail: true }, dependencies);
   assert.equal(first.userFollowsByMetricId.a, true);
   count = 0;
   const after = await getFollowState(session, 'user', [], ['a'], { detail: true }, dependencies);
   assert.equal(after.userFollowsByMetricId.a, false);
-  assert.equal(reads, 2);
+  assert.equal(after.followerCountsByMetricId.a, 0);
+  assert.deepEqual(calls, ['site', 'a', 'a']);
 });
 
-test('a count equal to the followers already found settles a metric without a targeted read', async () => {
-  const session = fixture(), calls: string[] = [];
+test('an audience count equal to the first targeted page does not skip the continuation', async () => {
+  const pages: string[] = [];
   const dependencies: SubscriptionDependencies = { ...isolated,
-    followerCounts: async () => ({ countsByMetricId: { a: 2, b: 2 }, errorsByMetricId: {} }),
-    listSubscriptionPage: async (_session, input) => {
-      calls.push(input.metricId ?? 'site');
-      if (input.metricId) return { subscriptions: [{ metricId: input.metricId, follower: { id: 'user', type: 'USER' } }, { metricId: input.metricId, follower: { id: 'team', type: 'GROUP' } }], nextPageToken: null };
-      return { subscriptions: [
-        { metricId: 'a', follower: { id: 'user', type: 'USER' } }, { metricId: 'a', follower: { id: 'team', type: 'GROUP' } },
-        { metricId: 'b', follower: { id: 'user', type: 'USER' } },
-      ], nextPageToken: 'more' };
+    followerCounts: async () => ({ countsByMetricId: { a: 1 }, errorsByMetricId: {} }),
+    listSubscriptionPage: async (_session, { metricId, pageToken }) => {
+      if (!metricId) return { subscriptions: [], nextPageToken: null };
+      pages.push(pageToken ?? 'first');
+      const id = pageToken ? 'second-group' : 'first-group';
+      return { subscriptions: [{ metricId, follower: { type: 'GROUP', id } }], nextPageToken: pageToken ? null : 'next' };
     },
   };
-  const result = await getFollowState(session, 'user', [], ['a', 'b'], { detail: true, selectedGroupId: 'team' }, dependencies);
-  assert.deepEqual(calls, ['site', 'b'], 'a is fully identified by discovery; b still has an unidentified follower');
-  assert.equal(result.availabilityByMetricId.a?.relationshipStatus, 'available');
+  const result = await getFollowState(fixture(), 'user', [], ['a'], { detail: true, selectedGroupId: 'second-group' }, dependencies);
+  assert.deepEqual(pages, ['first', 'next']);
+  assert.deepEqual(result.groupFollowerIdsByMetricId.a, ['first-group', 'second-group']);
   assert.equal(result.groupFollowsByMetricId.a, true);
-  assert.equal(result.availabilityByMetricId.b?.relationshipStatus, 'available');
+  assert.equal(result.availabilityByMetricId.a?.followerIdsStatus, 'available');
 });
 
 test('unavailable counts fall back to targeted reads and keep the count diagnostic', async () => {
@@ -404,7 +402,7 @@ test('an explicit refresh fences an older pending read for the same metric', asy
   assert.equal(reads, 2);
 });
 
-test('a count read while a mutation touches the metric cannot settle it afterwards', async () => {
+test('a count read before a mutation cannot overwrite audience evidence after it', async () => {
   const session = fixture(); let release!: () => void, started!: () => void; const reads: string[] = [];
   const held = new Promise<void>(resolve => { release = resolve; });
   const counting = new Promise<void>(resolve => { started = resolve; });
@@ -418,85 +416,45 @@ test('a count read while a mutation touches the metric cannot settle it afterwar
   release();
   const result = await pending;
   assert.deepEqual(reads, ['site', 'a'], 'the pre-mutation zero is ignored and the metric is read');
+  assert.equal(result.followerCountsByMetricId.a, undefined);
   assert.equal(result.userFollowsByMetricId.a, true);
 });
 
-test('a positive count after a zero reads followers again instead of keeping the zero as absence', async () => {
+test('a change from zero to one rereads the targeted subscriptions', async () => {
   const session = fixture(); let count = 0; const reads: string[] = [];
   const dependencies: SubscriptionDependencies = { ...isolated,
     followerCounts: async () => ({ countsByMetricId: { a: count }, errorsByMetricId: {} }),
-    listSubscriptionPage: async (_session, input) => { reads.push(input.metricId ?? 'site'); return { subscriptions: input.metricId ? [{ metricId: 'a', follower: { id: 'user', type: 'USER' } }] : [], nextPageToken: null }; },
+    listSubscriptionPage: async (_session, { metricId }) => {
+      reads.push(metricId ?? 'site');
+      return { subscriptions: metricId && count ? [{ metricId, follower: { id: 'user', type: 'USER' } }] : [], nextPageToken: null };
+    },
   };
   const first = await getFollowState(session, 'user', [], ['a'], { detail: true }, dependencies);
   assert.equal(first.userFollowsByMetricId.a, false);
-  assert.deepEqual(reads, []);
+  assert.deepEqual(reads, ['site', 'a']);
   count = 1;
   const after = await getFollowState(session, 'user', [], ['a'], { detail: true }, dependencies);
-  assert.deepEqual(reads, ['site', 'a'], 'the retained zero is stale, so the metric is read');
+  assert.deepEqual(reads, ['site', 'a', 'a']);
   assert.equal(after.userFollowsByMetricId.a, true);
   assert.equal(after.availabilityByMetricId.a?.relationshipStatus, 'available');
 });
 
-test('discovery a zero count disproves never settles a later positive count', async () => {
-  const session = fixture(); let count = 1; const reads: string[] = [];
-  const dependencies: SubscriptionDependencies = { ...isolated,
-    followerCounts: async () => ({ countsByMetricId: { a: count }, errorsByMetricId: {} }),
-    listSubscriptionPage: async (_session, input) => {
-      reads.push(input.metricId ?? 'site');
-      // Discovery stays incomplete, so absence is never qualified by it; the targeted read sees the current follower.
-      return input.metricId ? { subscriptions: [{ metricId: 'a', follower: { id: 'user', type: 'USER' } }], nextPageToken: null }
-        : { subscriptions: [{ metricId: 'a', follower: { id: 'alice', type: 'USER' } }], nextPageToken: 'more' };
-    },
-  };
-  const first = await getFollowState(session, 'user', [], ['a'], { detail: true }, dependencies);
-  assert.deepEqual(first.userFollowerIdsByMetricId?.a, ['alice'], 'discovery matching the count settles the metric');
-  count = 0;
-  const emptied = await getFollowState(session, 'user', [], ['a'], { detail: true }, dependencies);
-  assert.deepEqual(emptied.userFollowerIdsByMetricId?.a, []);
-  count = 1;
-  const after = await getFollowState(session, 'user', [], ['a'], { detail: true }, dependencies);
-  assert.deepEqual(reads, ['site', 'a'], 'the disproved discovery follower cannot match the new count, so the metric is read');
-  assert.deepEqual(after.userFollowerIdsByMetricId?.a, ['user']);
-  assert.equal(after.userFollowsByMetricId.a, true);
-});
-
-test('discovery read for another metric after a zero settles cannot settle a later positive count', async () => {
-  const session = fixture(); const counts: Record<string, number> = { a: 0, b: 1 }; const reads: string[] = [];
-  const dependencies: SubscriptionDependencies = { ...isolated,
-    followerCounts: async () => ({ countsByMetricId: { ...counts }, errorsByMetricId: {} }),
-    listSubscriptionPage: async (_session, input) => {
-      reads.push(input.metricId ?? 'site');
-      if (input.metricId) return { subscriptions: [{ metricId: input.metricId, follower: { id: 'user', type: 'USER' } }], nextPageToken: null };
-      // Discovery, read because b is unresolved, still lists a former follower of a.
-      return { subscriptions: [{ metricId: 'a', follower: { id: 'alice', type: 'USER' } }, { metricId: 'b', follower: { id: 'user', type: 'USER' } }], nextPageToken: 'more' };
-    },
-  };
-  const first = await getFollowState(session, 'user', [], ['a', 'b'], { detail: true }, dependencies);
-  assert.deepEqual(first.userFollowerIdsByMetricId?.a, [], 'the zero settles a');
-  assert.deepEqual(reads, ['site'], 'b settles from discovery that matches its count');
-  counts.a = 1;
-  const after = await getFollowState(session, 'user', [], ['a'], { detail: true }, dependencies);
-  assert.deepEqual(reads, ['site', 'a'], 'the follower the zero disproved cannot match the new count, so a is read');
-  assert.equal(after.userFollowsByMetricId.a, true);
-});
-
-test('discovery naming more followers than a fresh count is not reported', async () => {
-  const session = fixture(); const reads: string[] = [];
+test('partial discovery preserves known groups when the targeted read fails', async () => {
   const dependencies: SubscriptionDependencies = { ...isolated,
     followerCounts: async () => ({ countsByMetricId: { a: 1 }, errorsByMetricId: {} }),
-    listSubscriptionPage: async (_session, input) => {
-      reads.push(input.metricId ?? 'site');
-      if (input.metricId) throw new Error('Tableau could not list followers.');
-      return { subscriptions: ['alice', 'bob'].map(id => ({ metricId: 'a', follower: { id, type: 'USER' as const } })), nextPageToken: 'more' };
+    listSubscriptionPage: async (_session, { metricId }) => {
+      if (metricId) throw new Error('Tableau could not list followers.');
+      return { subscriptions: ['team-1', 'team-2'].map(id => ({ metricId: 'a', follower: { id, type: 'GROUP' as const } })), nextPageToken: 'more' };
     },
   };
-  const result = await getFollowState(session, 'user', [], ['a'], { detail: true }, dependencies);
-  assert.deepEqual(reads, ['site', 'a']);
-  assert.equal(result.userFollowerIdsByMetricId?.a, undefined, 'stale discovery followers are not offered as partial evidence');
-  assert.equal(result.availabilityByMetricId.a?.relationshipStatus, 'unavailable');
+  const result = await getFollowState(fixture(), 'user', [], ['a'], { detail: true, selectedGroupId: 'unseen' }, dependencies);
+  assert.deepEqual(result.groupFollowerIdsByMetricId.a, ['team-1', 'team-2']);
+  assert.equal(result.groupFollowsByMetricId.a, undefined);
+  assert.equal(result.availabilityByMetricId.a?.relationshipStatus, 'partial');
+  assert.equal(result.availabilityByMetricId.a?.canLoadMore, true);
 });
 
-test('qualified site absence that a fresh count contradicts is read again', async () => {
+test('a first audience count refreshes qualified site coverage acquired without a count', async () => {
   const session = fixture(); let count: number | undefined; const reads: string[] = [];
   const dependencies: SubscriptionDependencies = { ...isolated, siteNegativeCoverageQualified: true,
     followerCounts: async (_session, metricIds) => count === undefined ? isolated.followerCounts(_session, metricIds) : { countsByMetricId: { a: count }, errorsByMetricId: {} },
@@ -510,14 +468,14 @@ test('qualified site absence that a fresh count contradicts is read again', asyn
   assert.equal(after.userFollowsByMetricId.a, true);
 });
 
-test('a mutation after a zero settles one metric, while another is still loading, never reports confirmed absence', async () => {
+test('a mutation during a targeted page invalidates only the affected result', async () => {
   const session = fixture(); let release!: () => void, reading!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   const started = new Promise<void>(resolve => { reading = resolve; });
   const dependencies: SubscriptionDependencies = { ...isolated,
     followerCounts: async () => ({ countsByMetricId: { a: 0 }, errorsByMetricId: {} }),
     listSubscriptionPage: async (_session, input) => {
-      if (!input.metricId) { reading(); await held; }
+      if (input.metricId === 'a') { reading(); await held; }
       return { subscriptions: [], nextPageToken: null };
     },
   };
@@ -526,7 +484,8 @@ test('a mutation after a zero settles one metric, while another is still loading
   invalidateSubscriptionCoverage(session, ['a']);
   release();
   const result = await pending;
-  assert.equal(result.userFollowsByMetricId.a, undefined, 'the zero read before the mutation is not reported');
+  assert.equal(result.followerCountsByMetricId.a, undefined);
+  assert.equal(result.userFollowsByMetricId.a, undefined);
   assert.equal(result.groupFollowsByMetricId.a, undefined);
   assert.equal(result.availabilityByMetricId.a?.relationshipStatus, 'unavailable');
   assert.equal(result.availabilityByMetricId.a?.canLoadMore, true);

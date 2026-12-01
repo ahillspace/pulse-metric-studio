@@ -40,23 +40,40 @@ for (const laterCountAvailable of [true, false]) test(`a count-only contradictio
   assert.equal(result.availabilityByMetricId.m?.followerIdsStatus, 'available');
 });
 
-test('a terminal page that still contradicts a fresh count stays incomplete until reconciled', async () => {
-  let ids = ['Alice'];
-  const deps: SubscriptionDependencies = { ...defaultDependencies,
-    followerCounts: async () => ({ countsByMetricId: { m: 2 }, errorsByMetricId: {} }),
-    listSubscriptionPage: async (_session, { metricId }) => ({
-      subscriptions: metricId ? ids.map(id => ({ metricId, follower: { type: 'USER', id } })) : [], nextPageToken: null,
+test('late discovery for b cannot restore an old identity for a when its audience changes', async () => {
+  let begin!: () => void, finish!: () => void;
+  const discovering = new Promise<void>(resolve => { begin = resolve; });
+  const held = new Promise<void>(resolve => { finish = resolve; });
+  const counts: Record<string, number> = { a: 0, b: 0 };
+  const reads: string[] = [];
+  const user = (metricId: string, id: string) => ({ metricId, follower: { type: 'USER' as const, id } });
+  const deps: SubscriptionDependencies = { ...defaultDependencies, siteNegativeCoverageQualified: true,
+    followerCounts: async (_session, ids) => ({
+      countsByMetricId: Object.fromEntries(ids.map(id => [id, counts[id]!])), errorsByMetricId: {},
     }),
+    listSubscriptionPage: async (_session, { metricId }) => {
+      reads.push(metricId ?? 'site');
+      if (metricId) return { subscriptions: counts[metricId] ? [user(metricId, metricId === 'a' ? 'Bob' : 'Carol')] : [], nextPageToken: null };
+      if (counts.b === 0) return { subscriptions: [user('other', 'unrelated')], nextPageToken: 'next' };
+      begin();
+      await held;
+      return { subscriptions: [user('a', 'Alice'), user('b', 'Carol')], nextPageToken: null };
+    },
   };
-  const read = () => getFollowState(session, 'user', [], ['m'], { detail: true }, deps);
-  const first = await read();
-  assert.equal(first.followerCountsByMetricId.m, 2);
-  assert.notEqual(first.availabilityByMetricId.m?.followerIdsStatus, 'available');
-  assert.match(first.errors.join(' '), /count/i);
-  ids = ['Bob', 'Carol'];
-  const second = await read();
-  assert.equal(second.availabilityByMetricId.m?.followerIdsStatus, 'available');
-  assert.deepEqual(second.userFollowerIdsByMetricId?.m, ids);
+  const detail = (ids: string[], more = false) => getFollowState(session, 'user', [], ids, { detail: true, continueCoverage: more }, deps);
+  await detail(['a', 'b']);
+  counts.b = 1;
+  const loadingB = detail(['b'], true);
+  await discovering;
+  assert.equal((await getFollowState(session, 'user', [], ['a'], { detail: false }, deps)).followerCountsByMetricId.a, 0);
+  finish();
+  await loadingB;
+  counts.a = 1;
+  const before = reads.length;
+  const current = await detail(['a']);
+  assert.deepEqual(current.userFollowerIdsByMetricId?.a, ['Bob']);
+  assert.equal(current.availabilityByMetricId.a?.followerIdsStatus, 'available');
+  assert.deepEqual(reads.slice(before), ['a']);
 });
 
 test('a slow follower page cannot restore complete identities contradicted by a later summary', async () => {

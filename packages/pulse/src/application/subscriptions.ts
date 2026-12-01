@@ -91,8 +91,7 @@ export async function getFollowState(
   if (uniqueMetricIds.length === 0) return result;
 
   let countResult: FollowerCountBatchResult = { countsByMetricId: {}, errorsByMetricId: {} };
-  // Every request reads counts once. Detail requests read them inside coverage, after any refresh invalidation,
-  // so a fresh zero or a count matched by found followers can settle a metric without subscription reads.
+  // Detail reads register their view before the audience count is fetched, so changes invalidate older pages.
   const readCounts = async () => {
     try {
       countResult = await withTableauOperation('follow_state', () => readCoverageCounts(session, uniqueMetricIds, dependencies));
@@ -171,9 +170,8 @@ export async function getFollowState(
       ) {
         result.groupFollowsByMetricId[entry.metricId] = groupFollows;
       }
-      // Distinct group followers for the row summary. This is independent of the
-      // current user's group membership, so a group the user is not in still
-      // counts, and the count updates as followers are added or removed.
+      // Keep the direct subscription identities for managing followers. Group members
+      // contribute to Tableau's separate audience count without becoming direct subscribers.
       if (!options.personalOnly) result.groupFollowerIdsByMetricId[entry.metricId] = [
         ...new Set(
           entry.subscriptions
@@ -181,9 +179,6 @@ export async function getFollowState(
             .map((subscription) => subscription.follower.id),
         ),
       ];
-      // Distinct individual (USER) followers for the row summary, mirroring the
-      // group list. Independent of whether the current user is one of them, so
-      // the count reflects every person following, not just "I follow".
       result.userFollowerIdsByMetricId[entry.metricId] = [
         ...new Set(
           entry.subscriptions
