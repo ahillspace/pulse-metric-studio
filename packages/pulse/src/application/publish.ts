@@ -48,7 +48,7 @@ import {
   deleteDefinition,
   resolveDefaultMetricId,
 } from "../pulse/pulse-client.js";
-import { requirePulseOwner } from "./context.js";
+import { requirePulseOwner, verifyExpectedSession, type ExpectedSessionOwner } from "./context.js";
 import { PulseApplicationError } from "./errors.js";
 import { fingerprint } from "./fingerprint.js";
 import { invalidatePulseDefinitionInventory } from "./inventory.js";
@@ -334,12 +334,13 @@ export class PulsePublishService {
     this.repository.rejectCommand(request.commandId, message);
     return { ...attempt, state: 'rejected', message };
   }
-  publish(draftId: string, request: PublishPulseDraftRequest): PulsePublicationCommand {
+  publish(draftId: string, request: PublishPulseDraftRequest, owner?: ExpectedSessionOwner): PulsePublicationCommand {
     const id = request.commandId;
     const stage = this.repository.commandStage(id, publishRequestHash(draftId, request));
     // Historical replay is read-only. It works offline and after draft deletion.
     if (stage === 'admitted') return { receipt: this.repository.getReceipt(id) };
     if (stage === 'retired') throw new PulseApplicationError('publish_command_retired', 'This publication was cleared and cannot be repeated.', 409);
+    verifyExpectedSession(owner);
     const attempt = this.prepareAttempt(draftId, request);
     const session = requirePulseOwner(this.repository.getDraft(draftId).context);
     if (attempt.state === 'preparing' && attempt.jobId) return { session, existingJobId: attempt.jobId };

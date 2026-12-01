@@ -17,9 +17,9 @@ import {
   PulseDeletionService,
   type DeleteDependencies,
 } from "../application/deletion.js";
-import { requirePulseOwner } from "../application/context.js";
+import { requirePulseOwner, verifyExpectedSession } from "../application/context.js";
 import { PulseApplicationError } from "../application/errors.js";
-import { requireSession, verifyExpectedSession } from "./session.js";
+import { expectedSessionOwner, requireSession } from "./session.js";
 import { readMutationJob, runMutationJob, type MutationJobResponse } from "./mutation-jobs.js";
 import {
   PulseProposalService,
@@ -171,8 +171,8 @@ export function registerPulseWorkflowRoutes(
       return { attempt: publish.abandon(id(req.params), request) };
     }));
     app.post("/api/pulse/drafts/:id/publish", (req, reply) => respond(reply, () => {
-      verifyExpectedSession(req);
-      return runPublication(reply, "publish", publish.publish(id(req.params), parse(PublishPulseDraftRequestSchema, req.body)));
+      const request = parse(PublishPulseDraftRequestSchema, req.body);
+      return runPublication(reply, "publish", publish.publish(id(req.params), request, expectedSessionOwner(req)));
     }));
     app.post("/api/pulse/drafts/:id/proposals", (req, reply) =>
       respond(reply, () => {
@@ -194,11 +194,11 @@ export function registerPulseWorkflowRoutes(
       respond(reply, () => repository.getReceipt(id(req.params))),
     );
     app.post("/api/pulse/receipts/:id/undo", (req, reply) => respond(reply, () => {
-      verifyExpectedSession(req);
+      verifyExpectedSession(expectedSessionOwner(req));
       return runPublication(reply, "undo", publish.undo(id(req.params)));
     }));
     app.post("/api/pulse/receipts/:id/delete-group", (req, reply) => respond(reply, () => {
-      verifyExpectedSession(req);
+      verifyExpectedSession(expectedSessionOwner(req));
       const { groupId } = parse(z.object({ groupId: z.string().trim().min(1).max(200) }).strict(), req.body);
       return runPublication(reply, "group_delete", publish.deleteCreatedGroup(id(req.params), groupId));
     }));

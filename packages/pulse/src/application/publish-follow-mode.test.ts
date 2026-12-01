@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import Fastify from 'fastify';
-import { captureTableauUserAccess, clearSession, closeDb, config, getDb, registerTableauRoutes, setSession, type TableauSession } from '@pulse-metric-studio/core';
+import { captureTableauUserAccess, clearSession, closeDb, config, getDb, getSessionContext, registerTableauRoutes, setSession, type TableauSession } from '@pulse-metric-studio/core';
 import { defaultPulseMetric, emptyPulseDocument, type DatasourceCatalog } from '@pulse-metric-studio/shared';
 import { registerPulseRoutes } from '../pulse/routes.js';
 
@@ -323,6 +323,38 @@ test('clearing history retires the command while a second editor still holds the
     assert.equal((await run.app.inject({ method: 'DELETE', url: receiptUrl })).statusCode, 200);
     assert.equal((await run.app.inject(receiptUrl)).statusCode, 404);
     assert.equal((await run.publish()).statusCode, 409);
+    assert.equal(run.calls.writes, 1);
+  } finally { await run.app.close(); }
+});
+
+test('a publication replay with its original session returns the durable receipt after disconnect', async () => {
+  const run = await fixture('none');
+  try {
+    const endpoint = `/api/pulse/drafts/${run.draft.id}`;
+    const owner = { connectionId: 'connection', serverUrl: session.serverUrl, siteId: session.siteId,
+      userId: session.userId, sessionGeneration: getSessionContext(session)!.generation };
+    const query = new URLSearchParams({ expectedOwner: JSON.stringify(owner) });
+    const submit = (payload = run.request) => run.app.inject({ method: 'POST', url: `${endpoint}/publish?${query}`, payload });
+    const original = await submit();
+    assert.equal(original.statusCode, 200, original.body);
+    const receipt = original.json();
+    assert.equal(receipt.createdCount, 1);
+    clearSession();
+    const replay = await submit();
+    assert.equal(replay.statusCode, 200, replay.body);
+    assert.deepEqual(replay.json(), receipt);
+    assert.equal((await submit({ ...run.request, expectedRevision: run.request.expectedRevision + 1 })).json().code, 'publish_command_conflict');
+
+    setSession(session, { connectionId: 'connection', patSecret: '' });
+    const reviewed = await run.app.inject({ method: 'POST', url: `${endpoint}/publish-preview`, payload: { expectedRevision: run.request.expectedRevision } });
+    assert.equal(reviewed.statusCode, 200, reviewed.body);
+    const fresh = { ...run.request, commandId: crypto.randomUUID(), previewFingerprint: reviewed.json().previewFingerprint };
+    const stale = await submit(fresh);
+    assert.equal(stale.statusCode, 409, stale.body);
+    assert.equal(stale.json().code, 'tableau_context_changed');
+    assert.equal((await run.app.inject(`${endpoint}/publication-attempt/${fresh.commandId}`)).json().attempt, null);
+    assert.equal((await run.app.inject({ method: 'DELETE', url: `/api/pulse/receipts/${receipt.id}` })).statusCode, 200);
+    assert.equal((await submit()).json().code, 'publish_command_retired');
     assert.equal(run.calls.writes, 1);
   } finally { await run.app.close(); }
 });
