@@ -3,7 +3,7 @@ import { getSessionContext, logTableauEvent, withTableauOperation, getFieldCatal
 
 import type { DatasourceCatalog } from '@pulse-metric-studio/shared';
 import type { PulseDefinition, PulseExactMetric } from './pulse-client.js';
-import { metricDefinitionId, metricSpecification } from './metric-facts.js';
+import { metricDefinitionId, metricIdentityConflict, metricSpecification } from './metric-facts.js';
 import { mapWithConcurrency } from '../application/registry-collections.js';
 import { PulseApplicationError } from '../application/errors.js';
 import { getInventorySourceFacts } from '../application/inventory-snapshots.js';
@@ -67,11 +67,9 @@ export async function resolveSourceContext(session: TableauSession, sourceIds: s
       if (cached) return cached;
       const fact = seeded?.facts.get(metricId), fresh = fact && fact.acquiredAt + TTL > Date.now();
       const metric = fresh ? fact.metric : await withTableauOperation('dimensions_source', () => dependencies.getMetric(session, metricId));
-      const returnedId = String(metric.id ?? metric.metadata?.id ?? '');
-      if (returnedId && returnedId !== metricId) throw new Error(`Exact metric endpoint returned ${returnedId} for ${metricId}.`);
-      const siteId = metric.site_id ?? metric.site?.id;
-      if (siteId && siteId !== session.siteId) throw new Error('Source metric belongs to a different site.');
       const definitionId = metricDefinitionId(metric), specification = metricSpecification(metric);
+      const conflict = metricIdentityConflict(metric, metricId, definitionId, session.siteId);
+      if (conflict) throw new Error(`Source metric ${metricId} has conflicting ${conflict} identity.`);
       if (!definitionId || !specification) throw new Error('Source metric requires a definition identifier and specification.');
       if (specification.filters !== undefined && !Array.isArray(specification.filters)) throw new Error('Source metric specification filters must be an array.');
       let definitionPromise = definitionPromises.get(definitionId);

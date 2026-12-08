@@ -49,7 +49,7 @@ import {
 } from "./registry-dependencies.js";
 import { mutationMetadata } from './mutation-metadata.js';
 import { pulseOperationErrorMessage } from '../pulse/operation-errors.js';
-import { subscriptionCoverage, invalidateSubscriptionCoverage } from './subscription-coverage.js';
+import { subscriptionCoverage, invalidateSubscriptionCoverage, readCoverageCounts } from './subscription-coverage.js';
 import { sessionCacheKey } from './session-cache-key.js';
 import { cachedUserGroupMemberships, clearUserGroupMemberships } from '../pulse/user-group-memberships.js';
 const PROVIDER_CONCURRENCY = 5;
@@ -91,21 +91,25 @@ export async function getFollowState(
   if (uniqueMetricIds.length === 0) return result;
 
   let countResult: FollowerCountBatchResult = { countsByMetricId: {}, errorsByMetricId: {} };
-  if (options.detail !== true) try {
-    countResult = await withTableauOperation('follow_state', () => dependencies.followerCounts(session, uniqueMetricIds));
-  } catch (error) {
-    if (error instanceof TableauError && error.kind === "auth") throw error;
-    const message = diagnosticMessage(boundedProviderDiagnostic(error));
-    countResult = {
-      countsByMetricId: {},
-      errorsByMetricId: Object.fromEntries(
-        uniqueMetricIds.map((metricId) => [metricId, { message }]),
-      ),
-    };
-  }
-  Object.assign(result.followerCountsByMetricId, countResult.countsByMetricId);
-
+  // Detail reads register their view before the audience count is fetched, so changes invalidate older pages.
+  const readCounts = async () => {
+    try {
+      countResult = await withTableauOperation('follow_state', () => readCoverageCounts(session, uniqueMetricIds, dependencies));
+    } catch (error) {
+      if (error instanceof TableauError && error.kind === "auth") throw error;
+      const message = diagnosticMessage(boundedProviderDiagnostic(error));
+      countResult = {
+        countsByMetricId: {},
+        errorsByMetricId: Object.fromEntries(
+          uniqueMetricIds.map((metricId) => [metricId, { message }]),
+        ),
+      };
+    }
+    return countResult.countsByMetricId;
+  };
   if (options.detail === false) {
+    await readCounts();
+    Object.assign(result.followerCountsByMetricId, countResult.countsByMetricId);
     for (const metricId of uniqueMetricIds) {
       const error = countResult.errorsByMetricId[metricId];
       const countAvailable = !error && typeof countResult.countsByMetricId[metricId] === 'number';
@@ -120,7 +124,8 @@ export async function getFollowState(
     return result;
   }
 
-  const loaded = await subscriptionCoverage(session, uniqueMetricIds, options, dependencies);
+  const loaded = await subscriptionCoverage(session, uniqueMetricIds, { ...options, readFollowerCounts: readCounts }, dependencies);
+  Object.assign(result.followerCountsByMetricId, loaded.counts);
   const subscriptionResults = loaded.entries;
   result.coverage = loaded.coverage;
 
@@ -165,9 +170,8 @@ export async function getFollowState(
       ) {
         result.groupFollowsByMetricId[entry.metricId] = groupFollows;
       }
-      // Distinct group followers for the row summary. This is independent of the
-      // current user's group membership, so a group the user is not in still
-      // counts, and the count updates as followers are added or removed.
+      // Keep the direct subscription identities for managing followers. Group members
+      // contribute to Tableau's separate audience count without becoming direct subscribers.
       if (!options.personalOnly) result.groupFollowerIdsByMetricId[entry.metricId] = [
         ...new Set(
           entry.subscriptions
@@ -175,9 +179,6 @@ export async function getFollowState(
             .map((subscription) => subscription.follower.id),
         ),
       ];
-      // Distinct individual (USER) followers for the row summary, mirroring the
-      // group list. Independent of whether the current user is one of them, so
-      // the count reflects every person following, not just "I follow".
       result.userFollowerIdsByMetricId[entry.metricId] = [
         ...new Set(
           entry.subscriptions
@@ -196,7 +197,7 @@ export async function getFollowState(
           ? "partial"
           : "available";
     const followerCountStatus: MetricAvailability["followerCountStatus"] =
-      countAvailable ? "available" : options.detail === true ? "not_requested" : "unavailable";
+      countAvailable ? "available" : "unavailable";
     const status: MetricAvailability["status"] =
       relationshipStatus === "available" && countAvailable
         ? "available"

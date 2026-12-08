@@ -3,12 +3,15 @@ import {
   activeEditor,
   contextMatches,
   previewIsStale,
+  remainingFields,
   useAuthor,
 } from "../author/controller";
 import { useConnection } from "../connections/controller";
 import { useActivity } from "../activity/controller";
 import { PublicationResult } from "../author/PublicationResult";
 import { BusyLabel, Modal } from "./ui";
+import { sessionOwnerKey } from "../shell/session-events";
+import { JobProgress } from "../jobs/JobProgress";
 
 export function PublishSection({
   onActivity,
@@ -22,7 +25,7 @@ export function PublishSection({
   const latestReceipt = useActivity((state) =>
     entry?.receipt ? state.receiptById[entry.receipt.id] : undefined,
   );
-  if (!entry) return null;
+  if (!entry || (entry.publicationOwner && entry.publicationOwner !== sessionOwnerKey(session))) return null;
   const connected = contextMatches(entry.record.context, session);
   const preview = entry.preview;
   const hasSelection =
@@ -51,7 +54,7 @@ export function PublishSection({
                   entry.previewBusy ||
                   entry.publishBusy ||
                   entry.saveStatus === "conflict" ||
-                  Boolean(entry.publishCommandId)
+                  Boolean(entry.pendingPublication)
                 }
                 onClick={() => void useAuthor.getState().reviewPublication()}
                 aria-label="Review publication"
@@ -74,10 +77,20 @@ export function PublishSection({
             {entry.publishError}
           </p>
         )}
-        {receipt && visible && (
+        {entry.pendingPublication && !preview && <>
+          <p role="status">{entry.publishNotice ?? "Check the saved publication request for its result."}</p>
+          <JobProgress job={entry.publishJob} onCancel={() => void useAuthor.getState().cancelPublish()} />
+          <button className="btn" disabled={entry.publishBusy || !connected} onClick={() => void useAuthor.getState().checkPublication()}>Check publication result</button>
+          <button className="btn" disabled={entry.publishBusy || !connected} onClick={() => void useAuthor.getState().checkPublication(entry.record.id, true)}>Retire if unsubmitted</button>
+        </>}
+        {receipt && !entry.pendingPublication && !entry.receiptOpen && !preview && <button className="btn" onClick={() => useAuthor.getState().showReceipt()}>Last publication results</button>}
+        {receipt && entry.receiptOpen && visible && (
           <PublicationResult
             key={receipt.id}
             receipt={receipt}
+            notice={entry.publishNotice}
+            onReviewRemaining={connected && !entry.pendingPublication && !entry.publishBusy && [...remainingFields(receipt)].some(id => Object.hasOwn(entry.document.metrics, id))
+              ? () => void useAuthor.getState().reviewRemaining() : undefined}
             onClose={() => useAuthor.getState().closeReceipt()}
             onActivity={() => { useAuthor.getState().closeReceipt(); onActivity(); }}
           />
@@ -87,13 +100,13 @@ export function PublishSection({
         <Modal
           title="Review publication"
           onClose={
-            entry.publishBusy || entry.publishCommandId
+            entry.publishBusy || entry.pendingPublication
               ? undefined
               : () => useAuthor.getState().closePreview()
           }
           actions={
             <>
-              {!entry.publishCommandId && (
+              {!entry.pendingPublication && (
                 <button
                   className="btn"
                   disabled={entry.publishBusy}
@@ -105,23 +118,17 @@ export function PublishSection({
               <button
                 className="btn primary"
                 disabled={
-                  (!connected && !entry.publishCommandId) ||
-                  (!entry.publishCommandId && groupUnavailable) ||
+                  !connected ||
+                  Boolean(entry.pendingPublication) || groupUnavailable ||
                   entry.publishBusy ||
-                  (stale && !entry.publishCommandId) ||
+                  (stale && !entry.pendingPublication) ||
                   preview.issues.length > 0 ||
                   preview.metrics.length === 0
                 }
                 onClick={() => void useAuthor.getState().publishReviewed()}
-                aria-label={
-                  entry.publishCommandId
-                    ? "Check publication result"
-                    : "Publish reviewed draft"
-                }
+                aria-label="Publish reviewed draft"
               >
-                <BusyLabel busy={entry.publishBusy} idle={entry.publishCommandId
-                    ? "Check publication result"
-                    : "Publish metrics"} active="Publishing..." />
+                <BusyLabel busy={entry.publishBusy} idle="Publish metrics" active="Publishing..." />
               </button>
             </>
           }
@@ -190,7 +197,7 @@ export function PublishSection({
               </ul>
             </div>
           )}
-          {stale && !entry.publishCommandId && (
+          {stale && !entry.pendingPublication && (
             <p className="warning-banner" role="alert">
               Your configuration changed. Close this review and publish again to
               review the current metrics.
@@ -201,10 +208,16 @@ export function PublishSection({
               {entry.publishError}
             </p>
           )}
-          {entry.publishBusy && (
+          {entry.publishBusy && !entry.publishJob?.throttled && (
             <p role="status">
               Publishing metrics. Results will appear in Activity.
             </p>
+          )}
+          {entry.publishBusy && (
+            <JobProgress
+              job={entry.publishJob}
+              onCancel={() => void useAuthor.getState().cancelPublish()}
+            />
           )}
         </Modal>
       )}

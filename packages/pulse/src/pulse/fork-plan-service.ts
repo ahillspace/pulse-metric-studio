@@ -35,10 +35,7 @@ import {
   type PulseDefinition,
   type PulseExactMetric,
 } from './pulse-client.js';
-import {
-  metricDefinitionId,
-  metricSpecification,
-} from './metric-facts.js';
+import { metricIdentityConflict } from './metric-facts.js';
 
 const PROVIDER_CONCURRENCY = 5;
 const providerFailureCount = Symbol('providerFailureCount');
@@ -287,8 +284,14 @@ export class PulseForkPlanService {
         const creationStatus = response.created ? 'created' as const : 'existing' as const;
         const raw = response.raw;
         const providerMetric = isRecord(raw) && isRecord(raw.metric) ? raw.metric as PulseExactMetric : undefined;
-        const metric = exactMetricVariant(response.metricId, {}, { ...providerMetric, id: response.metricId, definition_id: source.definitionId, specification: structuredClone(specification) });
-        return { sourceMetricId: source.metricId, definitionId: source.definitionId, status: creationStatus, creationStatus, sent: true, metricId: response.metricId, metric, requestedSpecification: specification };
+        const evidence = { sourceMetricId: source.metricId, status: creationStatus, creationStatus, sent: true, metricId: response.metricId, requestedSpecification: specification };
+        const conflict = providerMetric && metricIdentityConflict(providerMetric, response.metricId, source.definitionId, capturedSiteId);
+        if (conflict) return {
+          ...evidence, reconciliationStatus: 'failed',
+          error: `Tableau returned conflicting ${conflict} identity. Refresh metrics to reconcile this destination before managing it.`,
+        };
+        const metric = exactMetricVariant(response.metricId, {}, { ...providerMetric, specification });
+        return { ...evidence, definitionId: source.definitionId, metric };
 
       } catch (error) {
         if (error instanceof TableauError && error.kind === 'auth')

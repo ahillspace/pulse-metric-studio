@@ -10,10 +10,11 @@ import {
   PulsePublishReceiptSummarySchema,
   PulseWorkspaceDocumentV1Schema,
   type CreatePulseDraftRequest,
-  type PulseDraftContext,
   type PulseDraftPage,
   type PulseDraftRecord,
   type PulseFollowReceipt,
+  type PublishPulseDraftRequest,
+  type PulsePublicationAttempt,
   type PulseListQuery,
   type PulseDraftListQuery,
   type PulsePublishItemReceipt,
@@ -23,7 +24,7 @@ import {
 } from "@pulse-metric-studio/shared";
 import crypto from "node:crypto";
 import { PulseApplicationError } from "../application/errors.js";
-import "./migrations.js";
+import { emptyFollowReceipt } from "./migrations.js";
 import type { PublishItemRow, PublishRunRow, WorkspaceRow } from "./rows.js";
 
 export const activePublishRuns = new Set<string>();
@@ -144,12 +145,14 @@ export class PulseRepository {
     return this.getDraft(id);
   }
   deleteDraft(id: string, expectedRevision: number): void {
-    if (
-      !this.database()
-        .prepare("DELETE FROM pulse_workspaces WHERE id=? AND revision=?")
-        .run(id, expectedRevision).changes
-    )
-      this.revisionConflict(id);
+    const db = this.database();
+    db.transaction(() => {
+      if (!db.prepare("DELETE FROM pulse_workspaces WHERE id=? AND revision=?").run(id, expectedRevision).changes)
+        this.revisionConflict(id);
+      db.prepare(`INSERT INTO pulse_retired_commands(id,request_hash)
+        SELECT id,request_hash FROM pulse_publish_runs WHERE draft_id=? AND stage<>'admitted'`).run(id);
+      db.prepare("DELETE FROM pulse_publish_runs WHERE draft_id=? AND stage<>'admitted'").run(id);
+    })();
   }
   private revisionConflict(id: string): never {
     const current = this.getDraft(id);
@@ -165,9 +168,13 @@ export class PulseRepository {
     if (draft.revision !== revision) this.revisionConflict(id);
     return draft;
   }
+  checkRevision(id: string, revision: number): void {
+    if (!this.database().prepare('SELECT 1 FROM pulse_workspaces WHERE id=? AND revision=?').get(id, revision))
+      this.revisionConflict(id);
+  }
   findReceipt(id: string): PulsePublishReceipt | null {
     const row = this.database()
-      .prepare("SELECT * FROM pulse_publish_runs WHERE id=?")
+      .prepare("SELECT * FROM pulse_publish_runs WHERE id=? AND stage='admitted'")
       .get(id) as PublishRunRow | undefined;
     return row ? this.decodeReceipt(row) : null;
   }
@@ -186,7 +193,7 @@ export class PulseRepository {
     const db = this.database();
     const search = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
     const where =
-      "datasource_name LIKE @search ESCAPE '\\' OR datasource_luid LIKE @search ESCAPE '\\' OR connection_id LIKE @search ESCAPE '\\' OR id LIKE @search ESCAPE '\\'";
+      "stage='admitted' AND (datasource_name LIKE @search ESCAPE '\\' OR datasource_luid LIKE @search ESCAPE '\\' OR connection_id LIKE @search ESCAPE '\\' OR id LIKE @search ESCAPE '\\')";
     const { total } = db
       .prepare(
         `SELECT COUNT(*) AS total FROM pulse_publish_runs WHERE ${where}`,
@@ -203,7 +210,7 @@ export class PulseRepository {
       .prepare(
         `
       WITH page AS (
-        SELECT id, connection_id, server_url, site_id, datasource_luid, datasource_name, created_at, finished_at, digest_audience, site_content_url
+        SELECT id, connection_id, server_url, site_id, user_id, datasource_luid, datasource_name, created_at, finished_at, digest_audience, site_content_url
         FROM pulse_publish_runs WHERE ${where}
         ORDER BY created_at DESC, id DESC LIMIT @limit OFFSET @offset
       )
@@ -245,26 +252,68 @@ export class PulseRepository {
         unknownCount: row.unknown_count,
         failedCount: row.failed_count,
         unattemptedCount: row.unattempted_count,
-        undoEligible: Boolean(context) && !publishing && row.undo_count > 0,
+        undoEligible: Boolean(context && row.user_id) && !publishing && row.undo_count > 0,
       });
     });
     return { receipts, total, offset, limit };
   }
-  requestHash(id: string): string | null {
-    return (
-      (
-        this.database()
-          .prepare("SELECT request_hash FROM pulse_publish_runs WHERE id=?")
-          .get(id) as PublishRunRow | undefined
-      )?.request_hash ?? null
+  /** Editor lookup is scoped separately from offline receipt history. */
+  publicationAttempt(draftId: string, userId: string, commandId?: string): PulsePublicationAttempt | null {
+    const row = this.database().prepare(`
+      SELECT * FROM pulse_publish_runs WHERE draft_id=? AND user_id=? AND (? IS NULL OR id=?)
+      ORDER BY rowid DESC LIMIT 1
+    `).get(draftId, userId, commandId ?? null, commandId ?? null) as PublishRunRow | undefined;
+    if (!row) return null;
+    const running = activePublishRuns.has(row.id);
+    const interrupted = row.stage === 'preparing' && !running;
+    return {
+      draftId,
+      request: { commandId: row.id, expectedRevision: row.expected_revision!, previewFingerprint: row.preview_fingerprint! },
+      state: interrupted ? 'rejected' : row.stage,
+      ...(running ? { jobId: row.id } : {}),
+      ...(row.stage === 'admitted' ? { receipt: this.decodeReceipt(row) } : {}),
+      ...(row.rejection ? { message: row.rejection } : interrupted ? { message: 'Publication stopped before admission. Review again.' } : {}),
+    };
+  }
+  /** Checks the key before any draft, session or permission lookup, including offline replay. */
+  commandStage(id: string, hash: string): PublishRunRow['stage'] | 'retired' | null {
+    const row = this.database().prepare(`
+      SELECT stage,request_hash FROM pulse_publish_runs WHERE id=?
+      UNION ALL SELECT 'retired',request_hash FROM pulse_retired_commands WHERE id=?
+    `).get(id, id) as { stage: PublishRunRow['stage'] | 'retired'; request_hash: string | null } | undefined;
+    if (row && row.request_hash !== hash)
+      throw new PulseApplicationError('publish_command_conflict', 'This command ID belongs to a different publication request.', 409);
+    return row?.stage ?? null;
+  }
+  prepareCommand(draft: PulseDraftRecord, userId: string, request: PublishPulseDraftRequest, hash: string): void {
+    const db = this.database();
+    const latest = this.publicationAttempt(draft.id, userId);
+    if (latest && (latest.state === 'prepared' || latest.state === 'preparing' || latest.receipt?.publishing))
+      throw new PulseApplicationError('publication_busy', 'Check the pending publication before starting another.', 409);
+    db.prepare(`INSERT INTO pulse_publish_runs
+      (id,request_hash,connection_id,server_url,site_id,user_id,datasource_luid,datasource_name,created_at,
+       follow_receipt_json,draft_id,expected_revision,preview_fingerprint,stage)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'prepared')`).run(
+      request.commandId, hash, draft.context.connectionId, draft.context.serverUrl, draft.context.siteId,
+      userId, draft.context.datasourceLuid, draft.datasourceName, Date.now(), JSON.stringify(emptyFollowReceipt()),
+      draft.id, request.expectedRevision, request.previewFingerprint,
     );
+  }
+  startCommand(id: string): void {
+    const claim = this.database().prepare("UPDATE pulse_publish_runs SET stage='preparing' WHERE id=? AND stage='prepared'").run(id);
+    if (!claim.changes) throw new PulseApplicationError('publication_busy', 'The publication command was already handled.', 409);
+  }
+  rejectCommand(id: string, message: string): void {
+    this.database().prepare("UPDATE pulse_publish_runs SET stage='rejected',rejection=? WHERE id=? AND stage IN ('prepared','preparing')").run(message,id);
+  }
+  retireCommand(id: string, hash: string | null): void {
+    this.database().prepare('INSERT INTO pulse_retired_commands(id,request_hash) VALUES(?,?)').run(id, hash);
+  }
+  publicationUser(id: string): string | null {
+    return this.database().prepare('SELECT user_id FROM pulse_publish_runs WHERE id=?').pluck().get(id) as string | null;
   }
   admit(input: {
     id: string;
-    requestHash: string;
-    context: PulseDraftContext;
-    datasourceName: string;
-    userId: string;
     digestAudience: string;
     siteContentUrl: string;
     items: PulsePublishItemReceipt[];
@@ -272,25 +321,11 @@ export class PulseRepository {
   }): void {
     const db = this.database();
     db.transaction(() => {
-      db.prepare(
-        `INSERT INTO pulse_publish_runs
-          (id,request_hash,connection_id,server_url,site_id,user_id,datasource_luid,datasource_name,created_at,finished_at,follow_receipt_json,digest_audience,site_content_url)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      ).run(
-        input.id,
-        input.requestHash,
-        input.context.connectionId,
-        input.context.serverUrl,
-        input.context.siteId,
-        input.userId,
-        input.context.datasourceLuid,
-        input.datasourceName,
-        Date.now(),
-        null,
-        JSON.stringify(input.follow),
-        input.digestAudience,
-        input.siteContentUrl,
-      );
+      const claim = db.prepare(`UPDATE pulse_publish_runs SET stage='admitted',created_at=?,follow_receipt_json=?,digest_audience=?,site_content_url=?
+        WHERE id=? AND stage='preparing' AND EXISTS (
+          SELECT 1 FROM pulse_workspaces w WHERE w.id=pulse_publish_runs.draft_id AND w.revision=pulse_publish_runs.expected_revision
+        )`).run(Date.now(), JSON.stringify(input.follow), input.digestAudience, input.siteContentUrl, input.id);
+      if (!claim.changes) throw new PulseApplicationError('publish_command_conflict', 'This command can no longer be admitted.', 409);
       const insert = db.prepare(
         "INSERT INTO pulse_publish_items VALUES(?,?,?,?,?,?,?,?,?,?,?)",
       );
@@ -345,9 +380,12 @@ export class PulseRepository {
         "Keep this receipt until uncertain outcomes are resolved.",
         409,
       );
-    this.database()
-      .prepare("DELETE FROM pulse_publish_runs WHERE id=?")
-      .run(id);
+    const db = this.database();
+    db.transaction(() => {
+      const hash = db.prepare('SELECT request_hash FROM pulse_publish_runs WHERE id=?').pluck().get(id) as string | null;
+      this.retireCommand(id, hash);
+      db.prepare('DELETE FROM pulse_publish_runs WHERE id=?').run(id);
+    })();
   }
   archives(): {
     archivedRuns: number;
@@ -419,7 +457,7 @@ export class PulseRepository {
         (item) => item.creationStatus === "not_attempted",
       ).length,
       undoEligible:
-        Boolean(context) &&
+        Boolean(context && row.user_id) &&
         !publishing &&
         items.some(
           (item) =>

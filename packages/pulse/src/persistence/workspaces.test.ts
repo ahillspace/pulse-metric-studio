@@ -45,7 +45,7 @@ test('offline workspaces survive credentials removal and reject a stale writer',
         )
         .all()
         .map((r: any) => r.name),
-      ['pulse_publish_items', 'pulse_publish_runs', 'pulse_workspaces'],
+      ['pulse_publish_items', 'pulse_publish_runs', 'pulse_retired_commands', 'pulse_workspaces'],
     );
   } finally {
     closeDb();

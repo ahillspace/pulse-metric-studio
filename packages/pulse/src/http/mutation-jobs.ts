@@ -71,13 +71,14 @@ export async function runMutationJob(
   work: () => Promise<MutationJobResponse>,
   /** Turns a failure the route formats itself into its response; others reach the app's error handler. */
   formatError: (error: unknown) => MutationJobResponse | undefined = () => undefined,
+  id: string = randomUUID(),
 ): Promise<unknown> {
   const controller = new AbortController();
   let markThrottled!: () => void;
   const throttledSignal = new Promise<void>((resolve) => { markThrottled = resolve; });
   let settle!: () => void;
   const job: MutationJob = {
-    id: randomUUID(), kind, session, controller, total: null, completed: 0, throttled: false,
+    id, kind, session, controller, total: null, completed: 0, throttled: false,
     finished: new Promise<void>((resolve) => { settle = resolve; }),
   };
   jobs.set(job.id, job);

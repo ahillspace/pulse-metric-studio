@@ -1,5 +1,5 @@
 import { TableauError, TableauMutationStoppedError, sanitizeProviderMessage, tableauProviderErrorInfo } from '@pulse-metric-studio/core';
-import type { DatasourceCatalog, PulseDiagnostic } from '@pulse-metric-studio/shared';
+import { isPulseDuplicateDefinition, type DatasourceCatalog, type PulseDiagnostic } from '@pulse-metric-studio/shared';
 import { boundedProviderDiagnostic } from './provider-diagnostics.js';
 
 export type PulseOperation = 'publish' | 'delete' | 'follow' | 'unfollow' | 'fork' | 'group' | 'membership' | 'group-delete' | 'visibility' | 'dimension-fields';
@@ -16,7 +16,7 @@ export function pulseOperationDiagnostic(error: unknown, operation: PulseOperati
   if (error instanceof TableauMutationStoppedError) return { message: error.message };
   const provider = tableauProviderErrorInfo(error, secrets);
   let explanation: string;
-  if (operation === 'publish' && error.status === 409 && provider.providerCode === '409902') {
+  if (operation === 'publish' && isPulseDuplicateDefinition(error.status, provider.providerCode)) {
     explanation = 'This metric conflicts with an existing metric definition in Tableau. Review existing definitions or change its settings before trying again.';
   } else if (error.status === 429) {
     explanation = 'Tableau is limiting requests. Wait for its retry interval before trying again.';

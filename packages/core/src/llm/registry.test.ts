@@ -53,7 +53,7 @@ test('clean setup discovers OpenCode models without creating a profile', async (
   const app = Fastify();
   registerLlmRoutes(app, { service: registry });
   try {
-    const response = await app.inject('/api/llm/setup/opencode/models');
+    const response = await app.inject({ method: 'POST', url: '/api/llm/setup/opencode/models', payload: {} });
     assert.equal(response.statusCode, 200);
     assert.equal(response.json().models[0].id, 'example/model');
     assert.deepEqual(await registry.listProfiles(), []);
@@ -539,10 +539,10 @@ test('local setup checks and model selection stay passive and support manual mod
   registerLlmRoutes(app, { service: registry });
   try {
     for (const [protocol, command] of [['codex-cli', 'codex'], ['claude-code', 'claude']]) {
-      const models = await app.inject(`/api/llm/setup/${protocol}/models?command=${command}`);
+      const models = await app.inject({ method: 'POST', url: `/api/llm/setup/${protocol}/models`, payload: { command } });
       assert.equal(models.statusCode, 200, models.body);
       assert.deepEqual(models.json(), { provider: protocol, source: 'manual', selection: 'manual', models: [] });
-      const status = await app.inject(`/api/llm/setup/${protocol}/status?command=${command}`);
+      const status = await app.inject({ method: 'POST', url: `/api/llm/setup/${protocol}/status`, payload: { command } });
       assert.equal(status.statusCode, 200, status.body);
       await registry.saveProfile({ id: protocol, label: protocol, protocol: protocol as 'codex-cli' | 'claude-code', model: 'manual-explicit', command, authMode: 'local-account' });
       assert.equal((await registry.listModels(protocol)).selection, 'manual');
@@ -600,7 +600,7 @@ test('Fastify preClose cancels in-flight requests and setup checks before waitin
     const registry = new ProviderRegistry({ providers: [ { ...provider('local'), complete: options => wait(options.signal) } ], providerFactory: profile => ({ ...provider(profile.id), getSetupHealth: signal => wait(signal) }), store: memoryProfiles([]), stateStore: memoryState('local') });
     const app = Fastify();
     registerLlmRoutes(app, { service: registry, authorOps: selected => selected.complete({ messages: [] }) });
-    const response = app.inject(setup ? { url: '/api/llm/setup/codex-cli/status' } : { method: 'POST', url: '/api/llm/author', payload: { catalog: { datasourceLuid: 'source' }, userMessage: 'hello' } });
+    const response = app.inject(setup ? { method: 'POST', url: '/api/llm/setup/codex-cli/status', payload: {} } : { method: 'POST', url: '/api/llm/author', payload: { catalog: { datasourceLuid: 'source' }, userMessage: 'hello' } });
     const pending = response.then(result => result);
     await ready;
     await app.close();

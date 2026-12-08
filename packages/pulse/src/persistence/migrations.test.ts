@@ -14,7 +14,7 @@ test("migration removes legacy drafts and preserves publication evidence", () =>
   try {
     const db = getDb();
     db.exec(
-      "DROP TABLE pulse_publish_items; DROP TABLE pulse_publish_runs; DROP TABLE pulse_workspaces; DELETE FROM _migrations WHERE key LIKE 'pulse:%'",
+      "DROP TABLE pulse_retired_commands; DROP TABLE pulse_publish_items; DROP TABLE pulse_publish_runs; DROP TABLE pulse_workspaces; DELETE FROM _migrations WHERE key LIKE 'pulse:%'",
     );
     const document = {
       ...emptyPulseDocument(),
