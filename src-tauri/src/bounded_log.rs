@@ -40,7 +40,14 @@ impl BoundedLog {
         }
         // Bound logs left by older versions too, without loading them into memory.
         for index in 0..=archives {
-            trim_tail(&files.at(index), bytes)?;
+            let path = files.at(index);
+            // Only the active log needs write access when already within the limit.
+            if index > 0
+                && fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() <= bytes)
+            {
+                continue;
+            }
+            trim_tail(&path, bytes)?;
         }
         Ok(Self(Arc::new(Mutex::new(files))))
     }
@@ -254,6 +261,27 @@ mod tests {
             assert!(written.ends_with(&retained));
         }
         assert!(fixture.retained(10).ends_with(b"last"));
+    }
+
+    #[test]
+    fn startup_leaves_a_read_only_archive_at_capacity_untouched() {
+        let fixture = Fixture::new();
+        let archive = fixture.0.join("fixture.log.1");
+        fs::write(&archive, b"previous").unwrap();
+        let active = fixture.0.join("fixture.log");
+        fs::write(&active, b"now").unwrap();
+        let original = fs::metadata(&archive).unwrap().permissions();
+        let mut permissions = original.clone();
+        permissions.set_readonly(true);
+        fs::set_permissions(&archive, permissions).unwrap();
+
+        let result = BoundedLog::open(active, 8, 2).and_then(|log| log.append(b"+new"));
+        let readonly = fs::metadata(&archive).unwrap().permissions().readonly();
+        fs::set_permissions(&archive, original).unwrap();
+
+        result.unwrap();
+        assert!(readonly);
+        assert_eq!(fixture.retained(8), b"previousnow+new");
     }
 
     #[test]
