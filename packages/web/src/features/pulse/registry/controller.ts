@@ -297,26 +297,27 @@ export function createRegistryController(
         outcomes: { ...state.outcomes, [scope.key]: results },
         ...(current(scope) ? { results } : {}),
       }));
+    const addMissingEvidence = (state: FollowState | null, metricIds: string[]) => {
+      if (!state) state = { userFollowsByMetricId: {}, groupFollowsByMetricId: {}, followerCountsByMetricId: {}, errors: [], availabilityByMetricId: {} };
+      const availabilityByMetricId = { ...state.availabilityByMetricId };
+      for (const id of metricIds) if (!availabilityByMetricId[id]) availabilityByMetricId[id] = {
+        status: "partial", relationshipStatus: "not_requested", followerIdsStatus: "not_requested", followerCountStatus: "not_requested", diagnostics: [],
+      };
+      return { ...state, availabilityByMetricId };
+    };
     const applyPatch = (scope: ReturnType<typeof capture>, patch: PulseInventoryPatch | undefined) => {
       if (!patch) return;
-      const addMissingEvidence = (state: FollowState | null) => {
-        if (!state) state = { userFollowsByMetricId: {}, groupFollowsByMetricId: {}, followerCountsByMetricId: {}, errors: [], availabilityByMetricId: {} };
-        const availabilityByMetricId = { ...state.availabilityByMetricId };
-        for (const metric of patch.inventory?.definitions.flatMap(definition => definition.metrics) ?? patch.upserts.map(upsert => upsert.metric)) if (!availabilityByMetricId[metric.metricId]) availabilityByMetricId[metric.metricId] = {
-          status: "partial", relationshipStatus: "not_requested", followerIdsStatus: "not_requested", followerCountStatus: "not_requested", diagnostics: [],
-        };
-        return { ...state, availabilityByMetricId };
-      };
+      const ids = patch.inventory ? idsFor(patch.inventory) : patch.upserts.map(upsert => upsert.metric.metricId);
       const saved = cache.get(scope.key);
       if (saved) {
         const inventory = applyInventoryPatch(saved.inventory, patch);
-        if (inventory !== saved.inventory) retain(scope.key, { ...saved, inventory, followState: addMissingEvidence(saved.followState) });
+        if (inventory !== saved.inventory) retain(scope.key, { ...saved, inventory, followState: addMissingEvidence(saved.followState, ids) });
       }
       const read = pending.get(scope.key);
       if (read?.inventory) read.inventory = applyInventoryPatch(read.inventory, patch);
       if (scope.key === activeKey() && get().inventory) {
         const inventory = applyInventoryPatch(get().inventory!, patch);
-        if (inventory !== get().inventory) set({ inventory, followState: addMissingEvidence(get().followState) });
+        if (inventory !== get().inventory) set({ inventory, followState: addMissingEvidence(get().followState, ids) });
       }
     };
     const rebaseInventory = (scopeKey: string, inventory: PulseInventoryResponse) => {
@@ -601,11 +602,16 @@ export function createRegistryController(
           read.promise = (async (): Promise<CachedInventory> => {
             const inventory = rebaseInventory(scope.key, await get().trackProviderOperation(() => transport.inventory(scope.context!, scope.owner, options), scope.owner));
             const result = (followState: FollowState | null): CachedInventory => {
-              const rebased = rebaseInventory(scope.key, inventory);
+              // After navigation the pending read can be the only copy of a confirmed patch.
+              const rebased = rebaseInventory(scope.key, read.inventory ?? inventory);
               const knownIds = new Set(idsFor(inventory));
               const addedIds = idsFor(rebased).filter(id => !knownIds.has(id));
-              const retained = current(scope) ? get().followState : cache.get(scope.key)?.followState;
-              return { inventory: rebased, followState: retained && addedIds.length ? mergeFollowStates([...(followState ? [followState] : []), selectFollowMetrics(retained, addedIds)]) : followState, loadedAt: Date.now(), operation: read.identity };
+              if (addedIds.length) {
+                const retained = current(scope) ? get().followState : cache.get(scope.key)?.followState;
+                if (retained) followState = mergeFollowStates([...(followState ? [followState] : []), selectFollowMetrics(retained, addedIds)]);
+                followState = addMissingEvidence(followState, addedIds);
+              }
+              return { inventory: rebased, followState, loadedAt: Date.now(), operation: read.identity };
             };
             if (sessionOwnerKey(scope.owner) !== sessionOwnerKey(get().owner)) return result(null);
             read.inventory = inventory;
