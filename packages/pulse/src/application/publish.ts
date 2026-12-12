@@ -110,6 +110,13 @@ function followFailureStatus(error: unknown): 'not_attempted' | 'failed' | 'unkn
     : 'unknown';
 }
 
+function deletionErrorStatus(error: unknown, previouslyUnknown: boolean): 'deleted' | 'failed' | 'unknown' {
+  if (!(error instanceof TableauError)) return 'unknown';
+  if (error.status === 404) return 'deleted';
+  // A rejected retry cannot establish whether an earlier deletion took effect.
+  return !previouslyUnknown && [400, 401, 403, 422].includes(error.status) ? 'failed' : 'unknown';
+}
+
 function definitionSummary(
   draft: PulseDraftRecord,
   catalog: DatasourceCatalog,
@@ -491,6 +498,7 @@ export class PulsePublishService {
     if (group.deletion?.status === "deleted") return receipt;
     this.undoInFlight.add(id);
     try {
+      const previouslyUnknown = group.deletion?.status === "unknown";
       // Persist uncertainty before sending the deletion. Reopening never replays it.
       group.deletion = { status: "unknown" };
       this.repository.saveFollow(id, receipt.follow);
@@ -499,17 +507,10 @@ export class PulsePublishService {
         await this.dependencies.deleteGroup(session, group.id);
         group.deletion = { status: "deleted" };
       } catch (error) {
-        group.deletion =
-          error instanceof TableauError && error.status === 404
-            ? { status: "deleted" }
-            : {
-                status:
-                  error instanceof TableauError &&
-                  [400, 401, 403, 422].includes(error.status)
-                    ? "failed"
-                    : "unknown",
-                message: pulseOperationErrorMessage(error, 'group-delete', [session.token]),
-              };
+        const status = deletionErrorStatus(error, previouslyUnknown);
+        group.deletion = status === "deleted"
+          ? { status }
+          : { status, message: pulseOperationErrorMessage(error, 'group-delete', [session.token]) };
       }
       this.repository.saveFollow(id, receipt.follow);
       return this.repository.getReceipt(id);
@@ -541,6 +542,7 @@ export class PulsePublishService {
           item.undoStatus !== "deleted",
       )) {
         requirePulseOwner(receipt.context, session);
+        const previouslyUnknown = item.undoStatus === "unknown";
         item.undoStatus = "unknown";
         this.repository.saveItem(id, item);
         try {
@@ -548,13 +550,7 @@ export class PulsePublishService {
           item.undoStatus = "deleted";
           item.undoDiagnostic = null;
         } catch (error) {
-          item.undoStatus =
-            error instanceof TableauError && error.status === 404
-              ? "deleted"
-              : error instanceof TableauError &&
-                  [400, 401, 403, 422].includes(error.status)
-                ? "failed"
-                : "unknown";
+          item.undoStatus = deletionErrorStatus(error, previouslyUnknown);
           item.undoDiagnostic =
             item.undoStatus === "deleted" ? null : diagnostic(error, 'delete', session);
         }

@@ -305,6 +305,40 @@ for (const [step, status, outcome] of [
   });
 }
 
+for (const action of ['undo', 'delete-group'] as const) {
+  test(`a rejected ${action} retry keeps an uncertain deletion protected until absence is confirmed`, async () => {
+    const run = await fixture('group');
+    try {
+      const published = await run.publish();
+      assert.equal(published.statusCode, 200, published.body);
+      const url = `/api/pulse/receipts/${published.json().id}`;
+      const attempt = async (status: number) => {
+        globalThis.fetch = async () => new Response(null, { status });
+        const response = await run.app.inject({
+          method: 'POST', url: `${url}/${action}`,
+          ...(action === 'delete-group' ? { payload: { groupId: 'group' } } : {}),
+        });
+        assert.equal(response.statusCode, 200, response.body);
+        const { items, follow } = response.json();
+        assert.equal(items[0].creationStatus, 'created');
+        assert.equal(follow.group.status, 'created');
+        return action === 'undo' ? items[0].undoStatus : follow.group.deletion.status;
+      };
+      assert.equal(await attempt(403), 'failed');
+      assert.equal(await attempt(503), 'unknown');
+      assert.equal(await attempt(403), 'unknown');
+      const receipt = (await run.app.inject(url)).json();
+      if (action === 'undo') assert.equal(receipt.items[0].undoDiagnostic.status, 403);
+      else assert.match(receipt.follow.group.deletion.message, /HTTP 403/);
+      const clear = await run.app.inject({ method: 'DELETE', url });
+      assert.equal(clear.statusCode, 409, clear.body);
+      assert.equal(clear.json().code, 'receipt_uncertain');
+      assert.equal(await attempt(action === 'undo' ? 404 : 204), 'deleted');
+      assert.equal((await run.app.inject({ method: 'DELETE', url })).statusCode, 200);
+    } finally { await run.app.close(); }
+  });
+}
+
 test('a publication conflict retains descriptive provider detail and code through its receipt', async () => {
   const run = await fixture('none');
   globalThis.fetch = async () => Response.json({ error: { code: '409902', summary: 'Definition conflict', detail: 'A matching metric definition already exists.' } }, { status: 409, headers: { validation_code: '409902' } });
