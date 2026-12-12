@@ -278,6 +278,7 @@ export function DimensionalFork({
       ? domain[0]!
       : null;
   const inheritedById = new Map(inherited.map((filter) => [filter.fieldId, filter]));
+  const inheritedFilter = inheritedById.get(fieldId);
   const stagedFieldIds = new Set(clauses.map((clause) => clause.fieldId));
 
   const toggleValue = (key: string) => {
@@ -321,7 +322,13 @@ export function DimensionalFork({
       !valueMode
     )
       return;
-    const next = selectedValues.length
+    // An inherited selection is local to the sources that share it. Staging
+    // it would also override sources added later, even after a read-only Edit.
+    const unchanged =
+      inheritedFilter?.exclude === exclude &&
+      inheritedFilter.values.length === selectedKeys.size &&
+      inheritedFilter.values.every((value) => selectedKeys.has(value.key));
+    const next = selectedValues.length && !unchanged
       ? upsertDimensionClause(clauses, {
           fieldId: selectedField.id,
           fieldLabel: selectedField.label,
@@ -334,6 +341,8 @@ export function DimensionalFork({
     if (JSON.stringify(next) !== JSON.stringify(clauses)) onChange(next);
   }, [
     selectedField,
+    inheritedFilter,
+    selectedKeys,
     selectedValues,
     exclude,
     memberCount,
