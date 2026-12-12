@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { clearSession, setSession, TABLEAU_MUTATION_BLOCK_PAUSE_MS, TableauError, type TableauSession } from '@pulse-metric-studio/core';
+import { clearSession, runTableauMutationJob, setSession, TABLEAU_MUTATION_BLOCK_PAUSE_MS, TableauError, type TableauSession } from '@pulse-metric-studio/core';
 import { executeDeletes, type ExecuteDeletesDependencies } from './delete-execution.js';
 import { PulseDeletionService } from './deletion.js';
 import { clearInventoryCache } from './inventory.js';
@@ -113,6 +113,34 @@ test('reviewed metric deletion waits for each group of five, then pauses before 
     for (const gate of gates.values()) gate.resolve();
     await operation;
   }
+});
+
+test('a stopped deletion finishes reporting unsent targets without another block pause', async (t) => {
+  const calls: string[] = [];
+  const start = await reviewedDeletion(async (_owner, id) => {
+    calls.push(id);
+    if (id === metricIds[5]) throw new TableauError('Expired.', 401, '', 'auth');
+  });
+  const progress = { total: 0, completed: 0 };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const operation = runTableauMutationJob({
+    signal: new AbortController().signal,
+    throttled: () => assert.fail('Unexpected throttle'),
+    total: count => { progress.total = count; },
+    completed: count => { progress.completed += count; },
+  }, start);
+
+  await setImmediate();
+  assert.deepEqual(calls, metricIds.slice(0, 5));
+  t.mock.timers.tick(TABLEAU_MUTATION_BLOCK_PAUSE_MS);
+  const result = await Promise.race([operation, setImmediate()]);
+  assert.ok(result, 'Unsent targets must settle without advancing time again.');
+  assert.deepEqual(calls, metricIds.slice(0, 10));
+  assert.deepEqual(progress, { total: metricIds.length, completed: metricIds.length });
+  assert.equal(result.metricsDeleted, 9);
+  assert.equal(result.failures.length, 1);
+  assert.deepEqual(result.outcomes.filter(item => item.sent === false).map(item => [item.metricId, item.status]),
+    metricIds.slice(10).map(id => [id, 'not_attempted']));
 });
 
 test('reviewed metric deletion keeps throttling retries inside the current group', async () => {

@@ -80,16 +80,18 @@ function pause(ms: number): Promise<void> {
 /**
  * Runs `worker` over `items` in blocks of {@link TABLEAU_MUTATION_BLOCK_SIZE},
  * waiting for every write in a block and then pausing before the next block.
- * Results keep input order. A stopped job skips the pause, so its workers can
- * report their remaining items as unsent at once.
+ * Results keep input order. A stopped job or a local stop reported by
+ * `isStopped` skips pauses only. Workers must report remaining items as
+ * unsent without dispatching more writes.
  */
 export async function runPacedMutationBlocks<T, R>(
   items: readonly T[],
   worker: (item: T, index: number) => Promise<R>,
+  isStopped?: () => boolean,
 ): Promise<R[]> {
   const results: R[] = [];
   for (let offset = 0; offset < items.length; offset += TABLEAU_MUTATION_BLOCK_SIZE) {
-    if (offset > 0) await pause(TABLEAU_MUTATION_BLOCK_PAUSE_MS);
+    if (offset > 0 && !isStopped?.()) await pause(TABLEAU_MUTATION_BLOCK_PAUSE_MS);
     results.push(...await Promise.all(
       items.slice(offset, offset + TABLEAU_MUTATION_BLOCK_SIZE).map((item, index) => worker(item, offset + index)),
     ));

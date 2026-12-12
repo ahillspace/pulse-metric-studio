@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import {
   TABLEAU_MUTATION_BLOCK_PAUSE_MS,
   TABLEAU_MUTATION_BLOCK_SIZE,
@@ -100,6 +101,13 @@ test('workers inside a job see the job and report progress to it', async () => {
   assert.deepEqual(seen, [1, 2, 3]);
   assert.deepEqual(progress, { total: 3, completed: 3, throttled: 0 });
   assert.equal(currentTableauMutationJob(), undefined, 'the job context ends with its work');
+});
+
+test('a locally stopped batch reports all remaining items in order without pausing', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const items = Array.from({ length: TABLEAU_MUTATION_BLOCK_SIZE * 3 }, (_, index) => index);
+  const results = runPacedMutationBlocks(items, async item => `unsent ${item}`, () => true);
+  assert.deepEqual(await Promise.race([results, setImmediate()]), items.map(item => `unsent ${item}`));
 });
 
 test('a stopped job skips the pause between blocks and sequential sends', async () => {

@@ -127,7 +127,7 @@ export async function executeDeletes(
           );
           return false;
         }
-  });
+  }, () => stopped);
   metricsDeleted += metricResults.filter(Boolean).length;
 
   if (definitionsDeleted > 0) invalidatePulseDefinitionInventory(session);
