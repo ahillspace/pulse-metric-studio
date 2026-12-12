@@ -24,6 +24,7 @@ interface ConnectionState {
     connectionId: string,
   ) => Promise<void>;
   disconnect: () => Promise<void>;
+  connectionRemoved: (connectionId: string, revision: number) => Promise<void>;
   loadDatasources: () => Promise<void>;
   expireSession: (owner?: SessionOwner | null) => void;
   startAction: () => boolean;
@@ -41,6 +42,21 @@ export function createConnectionController(
   let accessRequest = 0;
   let ownerRevision = 0;
   let authenticationExpiry: { before: number; after: number } | null = null;
+
+  function clearSession(error: string | null = null): void {
+    authenticationExpiry = null;
+    generation++;
+    accessRequest++;
+    sourceRequest++;
+    store.setState({
+      session: null,
+      datasources: [],
+      loadingDatasources: false,
+      accessChecking: false,
+      error,
+    });
+  }
+
   const store = create<ConnectionState>((set, get) => ({
     session: null,
     checked: false,
@@ -107,16 +123,7 @@ export function createConnectionController(
           sessionGeneration: owner.sessionGeneration,
         });
         if (!current()) return;
-        generation += 1;
-        accessRequest += 1;
-        sourceRequest += 1;
-        set({
-          session: null,
-          datasources: [],
-          loadingDatasources: false,
-          accessChecking: false,
-          error: null,
-        });
+        clearSession();
         useNotices
           .getState()
           .show(
@@ -127,6 +134,20 @@ export function createConnectionController(
         if (current()) set({ error: errorMessage(error) });
       } finally {
         get().finishAction();
+      }
+    },
+    async connectionRemoved(connectionId, revision) {
+      if (revision !== ownerRevision) return;
+      // The deletion is confirmed even if refreshing status fails.
+      if (get().session?.connectionId === connectionId) clearSession();
+      const observedRevision = ownerRevision;
+      const request = generation;
+      try {
+        await get().reconcileActiveSession(observedRevision);
+      } catch (error) {
+        if (request === generation && observedRevision === ownerRevision) {
+          set({ reachable: false, error: `Could not check Tableau status after removal. ${errorMessage(error)}` });
+        }
       }
     },
     async loadDatasources() {
@@ -171,17 +192,7 @@ export function createConnectionController(
     expireSession(owner = get().session) {
       if (!owner || sessionOwnerKey(owner) !== sessionOwnerKey(get().session)) return;
       const before = ownerRevision;
-      generation += 1;
-      accessRequest++;
-      sourceRequest += 1;
-      set({
-        session: null,
-        datasources: [],
-        loadingDatasources: false,
-        accessChecking: false,
-        error:
-          "Your Tableau session ended. Reconnect to continue Tableau actions. Local drafts and history are still available.",
-      });
+      clearSession("Your Tableau session ended. Reconnect to continue Tableau actions. Local drafts and history are still available.");
       authenticationExpiry = { before, after: ownerRevision };
     },
     startAction() {

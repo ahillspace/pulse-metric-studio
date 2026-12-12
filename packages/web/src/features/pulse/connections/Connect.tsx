@@ -339,16 +339,20 @@ export function ConnectCard() {
       } else {
         await tableauConnectionsApi.delete(selected.id, "database");
       }
-      setConfirmDelete(false);
+      setConnections((saved) => saved.filter((item) => item.id !== selected.id));
       selectConnection(null);
-      await reloadConnections();
-      await useConnection.getState().reconcileActiveSession(ownerRevision);
       useNotices
         .getState()
         .show(
           "info",
           "Saved connection removed. Local drafts and publication history are preserved.",
         );
+      await Promise.all([
+        useConnection.getState().connectionRemoved(selected.id, ownerRevision),
+        reloadConnections().catch((error) => {
+          setLocalError(`Could not refresh the saved connections after removal. ${errorMessage(error)}`);
+        }),
+      ]);
     });
   }
 

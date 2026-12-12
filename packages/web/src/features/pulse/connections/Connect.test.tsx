@@ -114,3 +114,83 @@ for (const phase of ["startup", "retry"]) {
     });
   }
 }
+
+for (const failure of ["list", "status"]) {
+  test(`confirmed removal clears the session before a failed ${failure} refresh`, async (t) => {
+    const card = await openConnections(t);
+    await card.startup;
+    const refresh = deferred<never>();
+    if (failure === "list") t.mock.method(tableauConnectionsApi, "list", () => refresh.promise, { times: 1 });
+    else t.mock.method(api, "status", () => refresh.promise, { times: 1 });
+
+    await card.remove(session.connectionId);
+    const pending = useConnection.getState();
+    const options = card.options();
+    const notice = useNotices.getState().notice;
+    await act(async () => { refresh.reject(new Error("Refresh unavailable")); });
+
+    assert.equal(card.active(), false);
+    assert.equal(pending.session, null);
+    assert.deepEqual(pending.datasources, []);
+    assert.deepEqual(options, ["", "other"]);
+    assert.match(notice?.message ?? "", /Saved connection removed/);
+    assert.equal(useConnection.getState().session, null);
+    assert.equal(useConnection.getState().connecting, false);
+    assert.deepEqual(card.options(), ["", "other"]);
+    assert.match(card.view.root.findByProps({ role: "alert" }).children.join(""), /Refresh unavailable/);
+    if (failure === "status") {
+      assert.equal(useConnection.getState().reachable, false);
+      await act(() => useConnection.getState().init());
+      assert.equal(useConnection.getState().reachable, true);
+      assert.equal(useConnection.getState().session, null);
+      assert.equal(card.view.root.findAllByProps({ role: "alert" }).length, 0);
+    }
+  });
+}
+
+test("a rejected removal retains the active profile and can be retried", async (t) => {
+  const card = await openConnections(t);
+  await card.startup;
+  t.mock.method(tableauConnectionsApi, "delete", async () => { throw new Error("Removal rejected"); }, { times: 1 });
+  await card.remove(session.connectionId);
+  assert.equal(card.active(), true);
+  assert.deepEqual(useConnection.getState().session, session);
+  assert.deepEqual(useConnection.getState().datasources, card.sources);
+  assert.equal(useNotices.getState().notice, null);
+  assert.deepEqual(card.options(), ["", session.connectionId, "other"]);
+  assert.deepEqual(card.view.root.findByProps({ className: "connect-error full" }).children, ["Removal rejected"]);
+  await act(async () => {
+    card.view.root.find((node) => node.type === "button" && node.children.includes("Confirm delete")).props.onClick();
+  });
+  assert.equal(card.active(), false);
+  assert.equal(useConnection.getState().session, null);
+  assert.deepEqual(card.options(), ["", "other"]);
+  assert.match(useNotices.getState().notice?.message ?? "", /Saved connection removed/);
+});
+
+for (const phase of ["deletion", "status refresh"]) {
+  test(`a late ${phase} result preserves the newer session`, async (t) => {
+    const card = await openConnections(t);
+    await card.startup;
+    const pending = deferred<void>();
+    if (phase === "deletion") t.mock.method(tableauConnectionsApi, "delete", async () => {
+      await pending.promise;
+      return { ok: true, credentialDisposition: "database" };
+    });
+    else t.mock.method(api, "status", async () => {
+      await pending.promise;
+      throw new Error("Old status unavailable");
+    });
+
+    await card.remove(session.connectionId);
+    const newer = { ...session, sessionGeneration: 2 };
+    await act(async () => {
+      await useConnection.getState().connected(newer, newer.connectionId);
+      pending.resolve();
+    });
+    assert.deepEqual(useConnection.getState().session, newer);
+    assert.deepEqual(useConnection.getState().datasources, card.sources);
+    assert.equal(useConnection.getState().reachable, true);
+    assert.equal(card.view.root.findAllByProps({ role: "alert" }).length, 0);
+  });
+}
