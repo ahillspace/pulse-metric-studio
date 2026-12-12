@@ -382,6 +382,43 @@ test('configuration changes clear persisted readiness for that profile', async (
   assert.equal((await registry.status()).readiness.state, 'yellow');
 });
 
+test('late results cannot overwrite readiness for a replacement profile', async () => {
+  const store = memoryProfiles([storedProfile('gateway', 'openai-chat', 'first')]);
+  const state = memoryState('gateway');
+  const options = { store, stateStore: state, environment: {}, providerFactory: (profile: StoredLlmProfile) => provider(profile.id) };
+  const previous = new ProviderRegistry(options);
+  const current = new ProviderRegistry(options);
+  const lateSuccess = await previous.pick();
+  const lateFailure = await previous.pick();
+  await lateSuccess.complete({ messages: [] });
+  await lateFailure.complete({ messages: [] });
+
+  await current.saveProfile({ id: 'gateway', label: 'gateway', protocol: 'openai-chat', baseUrl: 'https://gateway.example.test/v1', model: 'second', authMode: 'none' });
+  await current.testProfile('gateway');
+  const verified = (await current.status()).readiness;
+  assert.equal(verified.state, 'green');
+  assert.ok(verified.lastSuccessfulAt);
+
+  lateSuccess.tracking!.commitSuccess();
+  assert.deepEqual((await current.status()).readiness, verified);
+  lateFailure.tracking!.commitFailure('invalid_response', 'Late validation failure');
+  assert.deepEqual((await current.status()).readiness, verified);
+});
+
+test('provider selection binds readiness to the profile that created the provider', async () => {
+  const store = memoryProfiles([storedProfile('gateway', 'openai-chat', 'first')]);
+  const registry = new ProviderRegistry({
+    store, stateStore: memoryState('gateway'), environment: {},
+    providerFactory: profile => ({ ...provider(profile.id), complete: async () => ({ text: profile.model }) }),
+  });
+  const pending = registry.pick();
+  await store.save(storedProfile('gateway', 'openai-chat', 'second'));
+  const selected = await pending;
+  assert.equal((await selected.complete({ messages: [] })).text, 'first');
+  selected.tracking!.commitSuccess();
+  assert.equal((await registry.status()).readiness.state, 'yellow');
+});
+
 test('model catalog resolves an existing OpenCode profile through the shared registry', async () => {
   const profile = storedProfile('opencode-profile', 'opencode', 'opencode/current');
   const seen: StoredLlmProfile[] = [];

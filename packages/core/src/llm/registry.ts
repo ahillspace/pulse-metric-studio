@@ -73,7 +73,7 @@ export class ProviderRegistry {
   }
 
   async status(): Promise<LlmStatusResponse> {
-    const providers = await this.providers();
+    const providers = this.providers();
     const profiles = this.staticProviders ? [] : this.profiles();
     const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
     const publicById = new Map(profiles.map((profile) => [profile.id, toPublicProfile(profile)]));
@@ -152,7 +152,7 @@ export class ProviderRegistry {
 
   async deleteProfile(id: string): Promise<void> {
     return this.mutateProfile(id, async (writer) => {
-      const active = this.activePreference(await this.providers());
+      const active = this.activePreference(this.providers());
       await writer.delete(id);
       this.stateStore.deleteReadiness(id);
       this.modelCatalogCache.delete(id);
@@ -172,7 +172,7 @@ export class ProviderRegistry {
 
   async setActive(id: string): Promise<string> {
     if (id === 'auto') throw new LlmModelCatalogError('Automatic provider selection is no longer supported. Select a provider profile.');
-    const providers = await this.providers();
+    const providers = this.providers();
     const provider = providers.get(id);
     if (!provider) {
       throw new LlmProviderError({ code: 'provider_not_configured', message: `LLM provider profile "${id}" does not exist.`, provider: id });
@@ -190,7 +190,7 @@ export class ProviderRegistry {
   }
 
   async testProfile(id: string): Promise<LlmProviderStatus> {
-    const providers = await this.providers();
+    const providers = this.providers();
     const provider = providers.get(id);
     if (!provider) {
       throw new LlmProviderError({ code: 'provider_not_configured', message: `LLM provider profile "${id}" does not exist.`, provider: id });
@@ -202,7 +202,7 @@ export class ProviderRegistry {
       this.recordResult(id, fingerprint, 'failure', initial.reasonCode, initial.reason);
       throw healthError(id, initial);
     }
-    const publicProfile = this.publicProfiles().find((item) => item.id === id) ?? fallbackPublicProfile(provider, initial);
+    const publicProfile = profile ? toPublicProfile(profile) : fallbackPublicProfile(provider, initial);
     try {
       const result = await this.complete(provider, {
         system: 'This is a connection test. Do not use tools or access files.',
@@ -236,7 +236,7 @@ export class ProviderRegistry {
   }
 
   async pick(preference?: string): Promise<LlmProvider> {
-    const providers = await this.providers();
+    const providers = this.providers();
     if (preference === 'auto') throw new LlmModelCatalogError('Automatic provider selection is no longer supported. Select a provider profile.');
     const requested = preference ?? this.activePreference(providers);
     const provider = providers.get(requested);
@@ -253,7 +253,8 @@ export class ProviderRegistry {
     return this.trackCompletions(provider, requested, fingerprint);
   }
 
-  private async providers(): Promise<Map<string, LlmProvider>> {
+  // Capture the provider and its profile before yielding to a concurrent edit.
+  private providers(): Map<string, LlmProvider> {
     if (this.staticProviders) return new Map(this.staticProviders.map((provider) => [provider.id, provider]));
     const profiles = this.profiles();
     const ids = new Set(profiles.map((profile) => profile.id));
@@ -368,6 +369,10 @@ export class ProviderRegistry {
     reasonCode: LlmHealthReasonCode,
     reason: string | null,
   ): void {
+    if (!this.staticProviders) {
+      const current = this.profiles().find(profile => profile.id === id);
+      if (!current || this.profileFingerprint(id, current) !== fingerprint) return;
+    }
     const timestamp = this.now().toISOString();
     const previous = this.stateStore.getReadiness(id);
     this.stateStore.setReadiness(id, {
