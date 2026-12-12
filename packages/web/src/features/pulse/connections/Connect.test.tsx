@@ -9,7 +9,7 @@ import { deferred, session } from "../testing/fixtures";
 import { ConnectCard } from "./Connect";
 import { useConnection } from "./controller";
 
-async function openConnections(t: TestContext, restore?: () => Promise<void>) {
+async function openConnections(t: TestContext, restore?: () => Promise<void>, additional: ConnectionSummary[] = []) {
   const original = useConnection.getState();
   const notices = useNotices.getState();
   let view!: ReactTestRenderer;
@@ -25,7 +25,7 @@ async function openConnections(t: TestContext, restore?: () => Promise<void>) {
     patName: "Current", storageKind: "encrypted", credentialRef: null,
   };
   let active = false;
-  let connections = [saved, { ...saved, id: "other", label: "Other", isActive: false }];
+  let connections = [saved, { ...saved, id: "other", label: "Other", isActive: false }, ...additional];
   t.mock.method(tableauConnectionsApi, "listCredentialRetirements", async () => []);
   t.mock.method(tableauConnectionsApi, "list", async () => connections);
   t.mock.method(tableauConnectionsApi, "delete", async (id: string) => {
@@ -55,8 +55,47 @@ async function openConnections(t: TestContext, restore?: () => Promise<void>) {
     await act(async () => { button("Confirm delete").props.onClick(); });
     return true;
   }
-  return { view, startup, sources, active: () => active, options, remove };
+  return { view, startup, sources, active: () => active, options, button, remove };
 }
+
+test("identical saved connections have distinct choices and matching removal prompts", async (t) => {
+  const first: ConnectionSummary = {
+    id: "12345678-aaaa-4000-8000-000000000001",
+    label: "https://tableau.example / example-site", isActive: false,
+    serverUrl: session.serverUrl, siteContentUrl: session.siteContentUrl,
+    patName: "shared-pat", storageKind: "os", credentialRef: "private-ref-one",
+  };
+  const second = { ...first, id: "12345678-bbbb-4000-8000-000000000002", credentialRef: "private-ref-two" };
+  const fallback: ConnectionSummary = {
+    ...first, id: "87654321-cccc-4000-8000-000000000003", storageKind: "encrypted", credentialRef: null,
+  };
+  const card = await openConnections(t, undefined, [first, second, fallback]);
+  await card.startup;
+  const root = card.view.root;
+  const labels = root.findAllByType("option").map((option) => option.children.join(""));
+  assert.deepEqual(labels.slice(0, 3), ["New connection", "Current (active)", "Other"]);
+  assert.equal(new Set(labels).size, labels.length);
+  for (const connection of [first, second, fallback]) {
+    const label = labels[card.options().indexOf(connection.id)];
+    assert.ok(label.includes(connection.label));
+    assert.ok(label.includes(connection.id.slice(0, 8)));
+    assert.ok(!label.includes(connection.id));
+    assert.doesNotMatch(label, /private-ref|shared-pat/);
+    act(() => root.findByType("select").props.onChange({ target: { value: connection.id } }));
+    assert.equal(root.findAllByProps({ role: "alert" }).length, 0);
+    act(() => card.button("Delete saved connection...").props.onClick());
+    const prompt = root.findByProps({ role: "alert" }).children.join("");
+    assert.ok(prompt.includes(label));
+    assert.doesNotMatch(prompt, /private-ref|shared-pat/);
+  }
+  await act(async () => { card.button("Confirm delete").props.onClick(); });
+  assert.deepEqual(card.options(), ["", session.connectionId, "other", first.id, second.id]);
+  act(() => root.findByType("select").props.onChange({ target: { value: second.id } }));
+  act(() => card.button("Delete saved connection...").props.onClick());
+  await act(async () => { card.button("Keep OS credential").props.onClick(); });
+  assert.deepEqual(card.options(), ["", session.connectionId, "other", first.id]);
+  assert.equal(root.findByProps({ value: first.id }).children.join(""), first.label);
+});
 
 for (const { name, disconnect, target, connected } of [
   { name: "deleting another saved connection preserves Disconnect", disconnect: true, target: "other", connected: false },

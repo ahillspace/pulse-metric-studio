@@ -16,6 +16,27 @@ import {
   type CredentialStorageKind,
   type TableauSessionInfo,
 } from "../../../tableau-connections-api";
+
+function savedConnectionLabels(connections: ConnectionSummary[]) {
+  const options = connections.map(({ id, label, isActive }) => ({
+    id, text: isActive ? `${label} (active)` : label,
+  }));
+  const labels = new Map<string, string>();
+  for (const { id, text } of options) {
+    const others = options.filter((item) => item.id !== id && item.text === text);
+    if (!others.length) {
+      labels.set(id, text);
+      continue;
+    }
+    let length = 8;
+    while (length < id.length && others.some((item) => item.id.startsWith(id.slice(0, length)))) {
+      length++;
+    }
+    labels.set(id, `#${id.slice(0, length)} - ${text}`);
+  }
+  return labels;
+}
+
 export function ConnectCard() {
   const checked = useConnection((state) => state.checked);
   const connecting = useConnection((state) => state.connecting);
@@ -47,6 +68,7 @@ export function ConnectCard() {
       connections.find((connection) => connection.id === selectedId) ?? null,
     [connections, selectedId],
   );
+  const labels = useMemo(() => savedConnectionLabels(connections), [connections]);
   const error = localError ?? storeError;
   const browserFallback = capability?.platform === "browser";
 
@@ -392,8 +414,7 @@ export function ConnectCard() {
               <option value="">New connection</option>
               {connections.map((connection) => (
                 <option key={connection.id} value={connection.id}>
-                  {connection.label}
-                  {connection.isActive ? " (active)" : ""}
+                  {labels.get(connection.id)}
                 </option>
               ))}
             </select>
@@ -532,8 +553,8 @@ export function ConnectCard() {
               {confirmDelete && selected.storageKind === "os" && (
                 <>
                   <div className="section-hint warn full" role="alert">
-                    Remove the connection record only, or also remove its OS
-                    credential?
+                    Remove only the saved connection “{labels.get(selected.id)}”,
+                    or also remove its OS credential?
                   </div>
                   <button
                     className="btn"
@@ -561,8 +582,7 @@ export function ConnectCard() {
               {confirmDelete && selected.storageKind === "encrypted" && (
                 <>
                   <div className="section-hint warn full" role="alert">
-                    Delete this connection and its encrypted fallback
-                    credential?
+                    Delete “{labels.get(selected.id)}” and its encrypted fallback credential?
                   </div>
                   <button
                     className="btn"
