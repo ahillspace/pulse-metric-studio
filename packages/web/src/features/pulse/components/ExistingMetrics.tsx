@@ -75,9 +75,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
   }, [Boolean(registry.pendingProviderOperations || registry.busy || registry.cooldown), sessionOwnerKey(session)]);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [onlyFollowed, setOnlyFollowed] = useState(false);
-  const [plan, setPlan] = useState<{ selectedMetricIds: string[] }>({
-    selectedMetricIds: [],
-  });
+  const [selectedMetricIds, setSelectedMetricIds] = useState<string[]>([]);
   const [followOpen, setFollowOpen] = useState(false);
   const [followersOf, setFollowersOf] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -85,7 +83,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
   const connected = Boolean(context && contextMatches(context, session));
   const contextKey = JSON.stringify([context, sessionOwnerKey(session)]);
   useEffect(() => {
-    setPlan({ selectedMetricIds: [] });
+    setSelectedMetricIds([]);
     setExpanded(new Set());
     setFollowOpen(false);
     setFollowersOf(null);
@@ -137,10 +135,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
   useEffect(() => {
     if (preview.metric && !previewInInventory) preview.close();
   }, [preview.metric, previewInInventory, preview.close]);
-  const selectedMetricIds = useMemo(
-    () => new Set(plan.selectedMetricIds),
-    [plan.selectedMetricIds],
-  );
+  const selectedIdSet = useMemo(() => new Set(selectedMetricIds), [selectedMetricIds]);
   const timeframeFamilies = useMemo(
     () => timeframeScopeFamilies(allMetrics),
     [allMetrics],
@@ -148,11 +143,11 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
   const familySelectionByMetricId = useMemo(() => {
     const states = new Map<string, ReturnType<typeof selectionState>>();
     for (const ids of timeframeFamilies.values()) {
-      const state = selectionState(selectedMetricIds, ids);
+      const state = selectionState(selectedIdSet, ids);
       for (const id of ids) states.set(id, state);
     }
     return states;
-  }, [timeframeFamilies, selectedMetricIds]);
+  }, [timeframeFamilies, selectedIdSet]);
   const createdMetricIds = useMemo(
     () => new Set(registry.createdMetricIds),
     [registry.createdMetricIds],
@@ -168,13 +163,9 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
     [existing],
   );
   useEffect(() => {
-    setPlan((current) => ({
-      ...current,
-      selectedMetricIds: reconcileMetricSelection(
-        current.selectedMetricIds,
-        allMetrics.map((metric) => metric.metricId),
-      ),
-    }));
+    setSelectedMetricIds((current) =>
+      reconcileMetricSelection(current, allMetrics.map((metric) => metric.metricId)),
+    );
   }, [allMetrics]);
   const visibilityFollowState = onlyFollowed ? registry.followState : null;
   const displayedDefinitions = useMemo(() => (existing?.definitions ?? [])
@@ -209,11 +200,8 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
   const displayedIds = useMemo(() => displayedDefinitions.flatMap((definition) =>
     definition.metrics.map((metric) => metric.metricId),
   ), [displayedDefinitions]);
-  const registrySelection = selectionState(
-    selectedMetricIds,
-    displayedIds,
-  );
-  const selectedSources = useMemo(() => plan.selectedMetricIds
+  const registrySelection = selectionState(selectedIdSet, displayedIds);
+  const selectedSources = useMemo(() => selectedMetricIds
     .map((id) => metricById.get(id))
     .filter((metric): metric is PulseRegistryMetric => Boolean(metric))
     .map((metric) => ({
@@ -224,23 +212,19 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
         metric.metricId,
         metric.timeframeLabel ?? "",
       ),
-    })), [plan.selectedMetricIds, metricById, definitionById]);
+    })), [selectedMetricIds, metricById, definitionById]);
   const allDisplayedExpanded =
     displayedDefinitions.length > 0 &&
     displayedDefinitions.every((definition) =>
       expanded.has(definition.definitionId),
     );
+  const updateSelection = (ids: string[], checked: boolean) => {
+    setSelectedMetricIds((current) => setMetricSelection(current, ids, checked));
+  };
   const toggleFamily = (metric: PulseRegistryMetric) => {
     const ids = timeframeFamilies.get(timeframeScopeSignature(metric)) ?? [];
     const selected = familySelectionByMetricId.get(metric.metricId)!;
-    setPlan((current) => ({
-      ...current,
-      selectedMetricIds: setMetricSelection(
-        current.selectedMetricIds,
-        ids,
-        !selected.checked,
-      ),
-    }));
+    updateSelection(ids, !selected.checked);
     if (!selected.checked) {
       const selectedIds = new Set(ids);
       setExpanded(
@@ -346,16 +330,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
           <SelectionCheckbox
             label="Select displayed metrics"
             state={registrySelection}
-            onChange={(checked) =>
-              setPlan((current) => ({
-                ...current,
-                selectedMetricIds: setMetricSelection(
-                  current.selectedMetricIds,
-                  displayedIds,
-                  checked,
-                ),
-              }))
-            }
+            onChange={(checked) => updateSelection(displayedIds, checked)}
           />
           <span className="pulse-registry-count" role="status">
             {selectedSources.length
@@ -383,9 +358,9 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
                 className="btn small danger"
                 disabled={Boolean(registry.busy) || Boolean(registry.cooldown) || !registry.mutationAvailable}
                 onClick={() =>
-                  void registry.previewDelete(plan.selectedMetricIds, [
+                  void registry.previewDelete(selectedMetricIds, [
                     ...new Set(
-                      plan.selectedMetricIds
+                      selectedMetricIds
                         .map((id) => metricById.get(id))
                         .filter((metric) => metric?.isDefault === true)
                         .map((metric) => metric!.definitionId),
@@ -397,9 +372,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
               </button>
               <button
                 className="btn small"
-                onClick={() =>
-                  setPlan((current) => ({ ...current, selectedMetricIds: [] }))
-                }
+                onClick={() => setSelectedMetricIds([])}
               >
                 Clear
               </button>
@@ -447,7 +420,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
             snapshotId={existing?.snapshotId}
             owner={session}
             metrics={allMetrics}
-            selectedMetricIds={plan.selectedMetricIds}
+            selectedMetricIds={selectedMetricIds}
             cooldown={registry.cooldown}
             job={registry.busy === "fork" ? registry.job : null}
             onCancelJob={() => void registry.cancelJob()}
@@ -468,17 +441,8 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
                   <div className="def-head pulse-definition-head">
                     <SelectionCheckbox
                       label={`Select displayed metrics in ${definition.name}`}
-                      state={selectionState(selectedMetricIds, childIds)}
-                      onChange={(checked) =>
-                        setPlan((current) => ({
-                          ...current,
-                          selectedMetricIds: setMetricSelection(
-                            current.selectedMetricIds,
-                            childIds,
-                            checked,
-                          ),
-                        }))
-                      }
+                      state={selectionState(selectedIdSet, childIds)}
+                      onChange={(checked) => updateSelection(childIds, checked)}
                     />
                     <button
                       className="pulse-expand-button"
@@ -536,21 +500,12 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
                           key={variant.metricId}
                           variant={variant}
                           metric={metricById.get(variant.metricId)!}
-                          selected={selectedMetricIds.has(variant.metricId)}
+                          selected={selectedIdSet.has(variant.metricId)}
                           familySelection={familySelectionByMetricId.get(variant.metricId)!}
                           highlighted={createdMetricIds.has(
                             variant.metricId,
                           )}
-                          onSelectionChange={(checked) =>
-                            setPlan((current) => ({
-                              ...current,
-                              selectedMetricIds: setMetricSelection(
-                                current.selectedMetricIds,
-                                [variant.metricId],
-                                checked,
-                              ),
-                            }))
-                          }
+                          onSelectionChange={(checked) => updateSelection([variant.metricId], checked)}
                           onPreview={
                             previewScope
                               ? () =>
