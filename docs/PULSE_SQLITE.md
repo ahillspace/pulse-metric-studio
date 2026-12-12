@@ -75,6 +75,8 @@ Normalization preserves the saved audience and locks without silently changing a
 The draft does not store a self-follow user ID; publication review binds the currently authenticated publisher.
 Current metadata is loaded separately when connected and rechecked before publication.
 Saving increments the revision in the same SQL statement that checks the expected revision.
+Creation and saving commit only if the complete draft record, including its context, fits the desktop response limit of 16 MiB of UTF-8 JSON.
+An oversized record returns HTTP 413 (`draft_too_large`) and leaves the previous document and revision unchanged.
 The row holds the latest working document.
 Selecting a datasource restores its configuration through the backend.
 

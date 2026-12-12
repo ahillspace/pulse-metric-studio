@@ -26,6 +26,9 @@ import { PulseApplicationError } from "../application/errors.js";
 import "./migrations.js";
 import type { PublishItemRow, PublishRunRow, WorkspaceRow } from "./rows.js";
 
+// Match MAX_RESPONSE in src-tauri/src/pulse_transport.rs for draft detail reads.
+const MAX_DRAFT_RECORD_BYTES = 16 * 1024 * 1024;
+
 export const activePublishRuns = new Set<string>();
 function decodeDraft(row: WorkspaceRow): PulseDraftRecord {
   if (row.schema_version !== 1)
@@ -106,8 +109,7 @@ export class PulseRepository {
   }
   createDraft(input: CreatePulseDraftRequest): PulseDraftRecord {
     const { connectionId, serverUrl, siteId, datasourceLuid } = input.context;
-    const db = this.database();
-    const old = db
+    const old = this.database()
       .prepare(
         "SELECT * FROM pulse_workspaces WHERE connection_id=? AND server_url=? AND site_id=? AND datasource_luid=?",
       )
@@ -115,33 +117,50 @@ export class PulseRepository {
       WorkspaceRow | undefined;
     if (old) return decodeDraft(old);
     const id = crypto.randomUUID();
-    db.prepare("INSERT INTO pulse_workspaces VALUES(?,?,?,?,?,?,?,?,?,?)").run(
-      id,
-      connectionId,
-      serverUrl,
-      siteId,
-      datasourceLuid,
-      input.datasourceName,
-      1,
-      1,
-      JSON.stringify(
-        PulseWorkspaceDocumentV1Schema.parse(
-          input.document ?? emptyPulseDocument(),
+    return this.writeDraft(id, (db) => {
+      db.prepare("INSERT INTO pulse_workspaces VALUES(?,?,?,?,?,?,?,?,?,?)").run(
+        id,
+        connectionId,
+        serverUrl,
+        siteId,
+        datasourceLuid,
+        input.datasourceName,
+        1,
+        1,
+        JSON.stringify(
+          PulseWorkspaceDocumentV1Schema.parse(
+            input.document ?? emptyPulseDocument(),
+          ),
         ),
-      ),
-      Date.now(),
-    );
-    return this.getDraft(id);
+        Date.now(),
+      );
+    });
   }
   saveDraft(id: string, input: SavePulseDraftRequest): PulseDraftRecord {
     const document = PulseWorkspaceDocumentV1Schema.parse(input.document);
-    const result = this.database()
-      .prepare(
-        "UPDATE pulse_workspaces SET document_json=?, revision=revision+1, updated_at=? WHERE id=? AND revision=? AND schema_version=1",
-      )
-      .run(JSON.stringify(document), Date.now(), id, input.expectedRevision);
-    if (!result.changes) this.revisionConflict(id);
-    return this.getDraft(id);
+    return this.writeDraft(id, (db) => {
+      const result = db
+        .prepare(
+          "UPDATE pulse_workspaces SET document_json=?, revision=revision+1, updated_at=? WHERE id=? AND revision=? AND schema_version=1",
+        )
+        .run(JSON.stringify(document), Date.now(), id, input.expectedRevision);
+      if (!result.changes) this.revisionConflict(id);
+    });
+  }
+  private writeDraft(id: string, write: (db: Db) => void): PulseDraftRecord {
+    const db = this.database();
+    return db.transaction(() => {
+      write(db);
+      // Include normalized fields and the saved context before committing the revision.
+      const draft = this.getDraft(id);
+      if (Buffer.byteLength(JSON.stringify(draft)) > MAX_DRAFT_RECORD_BYTES)
+        throw new PulseApplicationError(
+          "draft_too_large",
+          "This draft exceeds the 16 MiB desktop limit. Reduce its size before saving.",
+          413,
+        );
+      return draft;
+    })();
   }
   deleteDraft(id: string, expectedRevision: number): void {
     if (
