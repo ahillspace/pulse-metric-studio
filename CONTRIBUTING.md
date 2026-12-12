@@ -192,8 +192,11 @@ The app offers updates when the reported numeric version is newer.
 
 **Update now** enters normal shutdown, saves pending drafts, stops services, and launches the bundled helper.
 A canceled close cancels the pending update.
+After a failed draft save, choosing **Keep editing** also cancels the update.
+If cancellation fails, the app warns that a later quit may still run the installer.
 The helper resolves the latest release again when installation begins.
 Handled installer failures write an error record and attempt to reopen the installed app.
+The app can display the recorded failure even if the next release check is offline.
 Process or operating-system failures can prevent recovery; inspect the update log and restart manually.
 
 The macOS helper stages the replacement beside the old app and restores the old path when the final move fails.

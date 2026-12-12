@@ -151,6 +151,8 @@ Replaying a superseded replacement cannot restore its historical credential or s
 The renderer fences committed responses against newer observed owners while retaining their cleanup tickets.
 An old-owner authentication expiry permits a status check that reconciles the active backend session without activating saved credentials.
 A newer observed activation or deliberate disconnect cancels that reconciliation.
+Saved connection actions wait for the initial status check to finish or fail.
+Deleting another saved connection checks the active session without signing back in to a disconnected site.
 Activation and disconnection use connection identity and session generation to protect a newer activation from an older request.
 Requests capture their authenticated owner before dispatch; late authentication errors and terminated receipts cannot expire a replacement session.
 Metric Manager can show a terminated operation's results on its original draft while disconnected.
@@ -295,6 +297,8 @@ The follow receipt records its mode, captured self recipient when applicable, an
 Digest groups use `pmStudio - Datasource Name - chosen name`, with the complete datasource and audience labels.
 The transport escapes XML while preserving the group name.
 Group actions use recorded group IDs and publication ownership.
+A group lookup failure or a definitive rejection is recorded as failed.
+An interrupted group write without a definitive response remains unknown.
 
 For a new rule, add pure validation in `packages/shared/src/pulse-domain.ts` and verify the relevant UI workflow.
 Use [`pulse-domain.test.ts`](../packages/shared/src/pulse-domain.test.ts) for pure rules, [`pulse-workflows.test.ts`](../packages/server/src/pulse-workflows.test.ts) for route integration, and [authoring UI tests](../packages/web/src/features/pulse/author/authoring-ui.test.tsx) for presentation.
@@ -454,6 +458,9 @@ Follow mutations retain inventory and reconcile only affected metric IDs, includ
 Backend coverage invalidation fences both mutation admission and completion, including failed and unknown outcomes.
 A relationship read during a write cannot remain authoritative after that write settles.
 Unsent targets preserve prior display evidence; known cooldown defers provider reconciliation until an explicit retry or refresh.
+Retry sends only pairs confirmed unsent and retains completed and unknown outcomes for the other recipients.
+An unrecognized follower type with a matching ID leaves Unfollow unresolved.
+Within one Unfollow command, reaching the local subscription scan limit stops repeated lookups for that metric.
 Directory reads share bounded session-owned cache entries with an explicit refresh path.
 Group creation and removal invalidate the affected owner's target directory; ordinary subscription changes retain it.
 Backend membership reads share session/user-owned evidence until expiry or a relevant membership or group mutation.
@@ -470,6 +477,7 @@ Deletion review uses names and metric identities from the immutable inventory sn
 Follower counts come from the Manager's cached follow state; unavailable counts remain unknown.
 Deletion review does not fetch follower identities or refresh counts.
 Completed deletion outcomes use one results dialog; admission errors remain in the review dialog.
+Manager retains unread results while hidden and mounts the results dialog when the user returns.
 Outside deletion review, deliberate follower inspection uses the per-metric follower-detail endpoint; unavailable or partial reads remain explicit.
 
 Metric Manager previews use Tableau's springboard insight and metric card image APIs through the existing authenticated connection.
@@ -477,6 +485,7 @@ The backend verifies the exact metric, definition, and datasource before renderi
 The frontend receives a bounded PNG image; Tableau credentials remain in the backend.
 PNG decoding and CRC validation use `pngjs`; resource guards reject oversized dimensions, duplicate headers, and unsupported interlaced images before decoding.
 Metric Manager preview images remain in memory and are discarded when the context or inventory changes.
+A local inventory patch preserves previews for surviving metrics and closes a preview when its metric or definition disappears.
 Publication confirmations reuse bounded owner/receipt/item-state previews when canceled; explicit refresh and relevant receipt mutations invalidate them.
 An unrelated Manager inventory replacement does not regenerate publication previews that already match their receipt and authenticated owner.
 Publication retains its independent bounded default-metric resolution before following, as described in the publication workflow.
