@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createConnectionController } from "./controller";
+import { api } from "../../../api/client";
 import { deferred, session } from "../testing/fixtures";
 import { replaceNativeCredential } from "./credential-replacement";
 
@@ -135,6 +136,29 @@ test("an expired session cannot start restoring during a connection change", asy
   assert.equal(restores, 1);
   assert.deepEqual(store.getState().session, session);
 });
+
+for (const removed of [session.connectionId, "other"]) {
+  test(`truncated status after deleting ${removed} preserves datasource ownership and reports failure`, async (t) => {
+    const data = { datasources: [{ luid: "one", name: "One", projectName: "" }] };
+    const pending = deferred<typeof data>();
+    const requests: string[] = [];
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      requests.push(url);
+      return new Response('{"connected":');
+    });
+    const store = createConnectionController({ ...api, datasources: () => pending.promise });
+    const loading = store.getState().connected(session, session.connectionId);
+    await store.getState().connectionRemoved(removed, store.getState().captureOwnerRevision());
+    pending.resolve(data);
+    await loading;
+    assert.equal(store.getState().loadingDatasources, false);
+    assert.equal(store.getState().reachable, false);
+    assert.match(store.getState().error ?? "", /invalid Tableau connection status/);
+    assert.deepEqual(store.getState().session, removed === session.connectionId ? null : session);
+    assert.deepEqual(store.getState().datasources, removed === session.connectionId ? [] : data.datasources);
+    assert.deepEqual(requests, ["/api/tableau/status?restore=false"]);
+  });
+}
 
 test("expired authentication clears remote choices and shows a reconnect message", async () => {
   const store = createConnectionController({

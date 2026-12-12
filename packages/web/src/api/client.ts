@@ -1,5 +1,5 @@
 import { desktopFetch } from "../desktop-transport";
-import type { DatasourceCatalog, TableauGroupCreationAccess } from "@pulse-metric-studio/shared";
+import { TableauGroupCreationAccessSchema, type DatasourceCatalog, type TableauGroupCreationAccess } from "@pulse-metric-studio/shared";
 
 /**
  * Pull a human-readable message out of an error response body. The server can
@@ -71,16 +71,38 @@ export interface ConnectionSummary {
   isActive: boolean;
 }
 
+function isStatusSession(value: unknown): value is TableauSessionInfo {
+  if (!value || typeof value !== "object") return false;
+  const session = value as Partial<TableauSessionInfo>;
+  return [session.connectionId, session.serverUrl, session.siteId, session.userId]
+    .every((id) => typeof id === "string" && id.trim() !== "")
+    && typeof session.siteContentUrl === "string"
+    && typeof session.sessionGeneration === "number"
+    && Number.isSafeInteger(session.sessionGeneration)
+    && session.sessionGeneration >= 0
+    && (session.userName === undefined || typeof session.userName === "string")
+    && (session.siteRole === undefined || typeof session.siteRole === "string")
+    && (session.groupCreation === undefined || TableauGroupCreationAccessSchema.safeParse(session.groupCreation).success);
+}
+
 export const api = {
-  status: (options?: { restore?: boolean }) =>
-    req<{
+  async status(options?: { restore?: boolean }) {
+    const status = await req<{
       connected: boolean;
       reachable?: boolean;
       availabilityError?: string;
       restored?: boolean;
       hasStoredProfile?: boolean;
       session?: TableauSessionInfo;
-    }>(`/api/tableau/status${options?.restore === false ? "?restore=false" : ""}`),
+    }>(`/api/tableau/status${options?.restore === false ? "?restore=false" : ""}`);
+    if (typeof status?.connected !== "boolean"
+      || (status.connected && !isStatusSession(status.session))
+      || (status.reachable !== undefined && typeof status.reachable !== "boolean")
+      || (status.availabilityError !== undefined && typeof status.availabilityError !== "string")) {
+      throw new Error("The server returned an invalid Tableau connection status. Retry the status check.");
+    }
+    return status;
+  },
   disconnect: (owner: Pick<TableauSessionInfo, "connectionId" | "sessionGeneration">) =>
     req<{ ok: true }>("/api/tableau/disconnect", "POST", owner),
   connections: () =>

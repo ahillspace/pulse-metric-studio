@@ -12,6 +12,33 @@ test('reconciliation requests non-restoring status while normal initialization s
   assert.deepEqual(paths, ['/api/tableau/status?restore=false', '/api/tableau/status']);
 });
 
+test('status accepts a default site and rejects malformed success responses', async (t) => {
+  const session = {
+    connectionId: 'saved', sessionGeneration: 0, serverUrl: 'https://tableau.example',
+    siteContentUrl: '', siteId: 'site', userId: 'owner',
+  };
+  let body = JSON.stringify({ connected: true, session });
+  t.mock.method(globalThis, 'fetch', async () => new Response(body));
+  assert.deepEqual(await api.status(), { connected: true, session });
+  const unavailable = {
+    connected: true, reachable: false, availabilityError: 'Profile unavailable.',
+    session: { ...session, groupCreation: { state: 'unknown', reasonCode: 'check_failed', message: 'Not verified.' } },
+  };
+  body = JSON.stringify(unavailable);
+  assert.deepEqual(await api.status({ restore: false }), unavailable);
+
+  for (const invalid of [
+    {}, { connected: 'false' }, { connected: true }, { connected: true, session: {} },
+    { connected: true, session: { ...session, sessionGeneration: -1 } },
+    { connected: true, session: { ...session, userId: '' } },
+    { connected: true, session: { ...session, groupCreation: { state: 'allowed' } } },
+    { connected: true, session, availabilityError: {} },
+  ]) {
+    body = JSON.stringify(invalid);
+    await assert.rejects(api.status(), /invalid Tableau connection status/);
+  }
+});
+
 test('disconnect binds its request to the captured backend session', async (t) => {
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
