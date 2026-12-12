@@ -80,7 +80,8 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
   const [followOpen, setFollowOpen] = useState(false);
   const [followersOf, setFollowersOf] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [variantsOpen, setVariantsOpen] = useState(false);
+  // A late create can only close the dialog that submitted it.
+  const [variantDialogId, setVariantDialogId] = useState<symbol | null>(null);
   const connected = Boolean(context && contextMatches(context, session));
   const contextKey = JSON.stringify([context, sessionOwnerKey(session)]);
   useEffect(() => {
@@ -90,7 +91,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
     setFollowersOf(null);
     setQuery("");
     setOnlyFollowed(false);
-    setVariantsOpen(false);
+    setVariantDialogId(null);
   }, [contextKey, connected]);
   useEffect(() => {
     const state = useRegistry.getState();
@@ -277,7 +278,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
     return <Tag className="pulse-deletion-name">{label}</Tag>;
   };
   const deletionReviewOpen = Boolean(registry.deletePlan || registry.deleteLoading || registry.deleteError);
-  const dialogOpen = followOpen || variantsOpen || Boolean(followerDefinition) || deletionReviewOpen;
+  const dialogOpen = followOpen || variantDialogId !== null || Boolean(followerDefinition) || deletionReviewOpen;
   return (
     <section
       className="panel"
@@ -353,7 +354,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
             className="btn small"
             disabled={Boolean(registry.busy) || Boolean(registry.cooldown) || !registry.mutationAvailable || !allMetrics.length}
             aria-haspopup="dialog"
-            onClick={() => setVariantsOpen(true)}
+            onClick={() => setVariantDialogId(Symbol())}
           >
             Create variants
           </button>
@@ -427,7 +428,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
                 : "No existing Pulse definitions exist for this datasource."}
           </p>
         )}
-        {variantsOpen && (
+        {variantDialogId !== null && (
           <VariantDialog
             snapshotId={existing?.snapshotId}
             owner={session}
@@ -437,7 +438,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
             job={registry.busy === "fork" ? registry.job : null}
             onCancelJob={() => void registry.cancelJob()}
             busy={Boolean(registry.busy) || !registry.mutationAvailable}
-            onClose={() => setVariantsOpen(false)}
+            onClose={() => setVariantDialogId((current) => current === variantDialogId ? null : current)}
             onCreate={registry.fork}
           />
         )}

@@ -7,7 +7,7 @@ import { pulseDimensionalForkApi } from "../dimensional-fork-api";
 import { ExistingMetrics } from "../components/ExistingMetrics";
 import { createAuthorController, useAuthor } from "../author/controller";
 import { useConnection } from "../connections/controller";
-import { useRegistry } from "./controller";
+import { registryScopeKey, useRegistry } from "./controller";
 import { pulseApi } from "../api/client";
 import { decodeVariantResponse, registryApi, type RegistryApi } from "../api/registry";
 import { unavailableFollowState } from "../follow-state";
@@ -284,6 +284,66 @@ test("Manager keeps unrelated previews but closes a deleted metric and discards 
   assert.equal(renderer.root.findAllByType(MetricPreview).length, 0);
   act(() => useRegistry.setState({ inventory: { ...source, revision: 4, snapshotId: "new-snapshot" } }));
   assert.equal(renderer.root.findAllByType(MetricPreview).length, 0, "a later inventory cannot revive the deleted preview");
+});
+
+test("a late variant job rejection leaves the replacement session's dialog and timeframe intact", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const id = "variant-session-change";
+  const fixture = await setup(t, id);
+  const host = { nodeType: 1, children: [], createNodeMock: () => null };
+  Object.assign(document, { getElementById: () => host });
+  t.mock.method(registryApi, "inventory", async () => inventory());
+  t.mock.method(registryApi, "followState", async () => completeReadState());
+  t.mock.method(registryApi, "throttle", async () => ({ throttled: false, retryAt: null, serverTime: Date.now(), reason: null }));
+  const timeframes: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (url.startsWith("/api/pulse/jobs/old?"))
+      return Response.json({ error: "The Tableau session changed." }, { status: 409 });
+    timeframes.push(JSON.parse(String(init.body)).timeframe.key);
+    if (timeframes.length === 1) return Response.json({ job: {
+      id: "old", kind: "fork", state: "running", total: 1, completed: 0,
+      throttled: false, retryAt: null, serverTime: 0, stopReason: null,
+    } }, { status: 202 });
+    return Response.json({ attempted: 1, created: 1, existing: 0, failed: 0, pendingVisibility: 0,
+      results: [{ sourceMetricId: "metric", metricId: "new", status: "created", creationStatus: "created", requestedSpecification: {} }] });
+  });
+  const { root } = await fixture.mount(true);
+  const timeframe = { "aria-label": "Variant timeframe" };
+  const open = (value: string) => {
+    act(() => root.findByProps({ "aria-label": "Select displayed metrics" }).props.onChange({ target: { checked: true } }));
+    const button = root.find(node => node.type === "button" && node.children.includes("Create variants"));
+    assert.equal(button.props.disabled, false);
+    act(() => button.props.onClick());
+    act(() => root.findByProps(timeframe).props.onChange({ target: { value } }));
+  };
+  const submit = () => act(async () => {
+    const button = root.findByProps({ className: "btn primary" });
+    assert.equal(button.props.disabled, false);
+    button.props.onClick();
+  });
+
+  open("YEAR_TO_DATE");
+  await submit();
+  assert.equal(useRegistry.getState().job?.kind, "fork");
+  const replacement = { ...session, sessionGeneration: 2 };
+  await act(async () => {
+    useConnection.setState({ session: replacement });
+    await useRegistry.getState().activateContext(draft(id).context, id, replacement);
+  });
+  assert.equal(root.findAllByProps(timeframe).length, 0);
+  open("QUARTER_TO_DATE");
+  await act(async () => { t.mock.timers.tick(1000); });
+  const oldReceipt = useRegistry.getState().outcomes[registryScopeKey(draft(id).context, session)];
+  assert.equal(oldReceipt.items[0].status, "unknown");
+  assert.match(oldReceipt.items[0].detail ?? "", /The Tableau session changed/);
+  assert.equal(useRegistry.getState().results, null);
+  assert.equal(root.findByProps(timeframe).props.value, "QUARTER_TO_DATE");
+
+  await submit();
+  assert.deepEqual(timeframes, ["YEAR_TO_DATE", "QUARTER_TO_DATE"]);
+  assert.equal(useRegistry.getState().results?.items[0].status, "created");
+  assert.equal(root.findAllByProps(timeframe).length, 0);
+  assert.ok(root.findByProps({ role: "dialog" }).findByProps({ className: "result-list" }));
 });
 
 test("mounted Manager preserves expansion and selection without demanding new relationships after a create patch", async (t) => {
