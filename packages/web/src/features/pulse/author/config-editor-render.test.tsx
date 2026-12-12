@@ -8,7 +8,8 @@ import { useConnection } from "../connections/controller";
 import { useRegistry } from "../registry/controller";
 import { useActivity } from "../activity/controller";
 import { pulseApi } from "../api/client";
-import { catalog, draft, inventory, session } from "../testing/fixtures";
+import { ConfigEditor } from "../components/ConfigEditor";
+import { catalog, deferred, draft, inventory, session } from "../testing/fixtures";
 
 // The shell's assets have no behavior in this offline component renderer.
 const assets = NodeModule.registerHooks({
@@ -120,6 +121,51 @@ test("composer typing through the mounted shell does not rerender configuration 
   act(() => useRegistry.setState({ inventory: newer }));
   assert.ok(renderer!.root.findAll((node) => node.type === "button" && node.children.includes("new metric")).length > 0,
     "new inventory still reaches the real visible Manager");
+});
+
+test("a pending datasource switch dismisses Clear and rejects confirmation for the previous draft", async (t) => {
+  const originalAuthor = useAuthor.getState(), originalConnection = useConnection.getState();
+  const globals = new Map(["document", "window", "HTMLElement"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  let renderer!: ReactTestRenderer;
+  t.after(() => {
+    act(() => renderer?.unmount());
+    useAuthor.getState().dispose();
+    useAuthor.setState(originalAuthor, true);
+    useConnection.setState(originalConnection, true);
+    for (const [key, descriptor] of globals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  Object.defineProperty(globalThis, "document", { configurable: true, value: new EventTarget() });
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { setTimeout } });
+  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: class {} });
+  const pending = deferred<ReturnType<typeof draft>>();
+  t.mock.method(pulseApi, "readDraft", async () => draft("a"));
+  t.mock.method(pulseApi, "createDraft", () => pending.promise);
+  useConnection.setState({ session });
+  useAuthor.setState({ loadDrafts: async () => {}, refreshCatalog: async () => {} });
+  await useAuthor.getState().openDraft("a");
+  act(() => { renderer = create(<ConfigEditor />); });
+  const clearButton = (scope = renderer.root) =>
+    scope.find(node => node.type === "button" && node.children.includes("Clear configuration"));
+  const dialog = () => renderer.root.findByProps({ role: "dialog" });
+
+  const navigation = useAuthor.getState().selectDatasource({ luid: "b", name: "B", projectName: "" });
+  act(clearButton().props.onClick);
+  const confirmA = clearButton(dialog()).props.onClick;
+  await act(async () => { pending.resolve(draft("b")); await navigation; });
+  assert.equal(useAuthor.getState().activeId, "b");
+  assert.equal(renderer.root.findAllByProps({ role: "dialog" }).length, 0);
+  act(confirmA);
+  assert.deepEqual(useAuthor.getState().entries.b.document, draft("b").document);
+  assert.equal(useAuthor.getState().entries.b.saveStatus, "saved");
+
+  act(clearButton().props.onClick);
+  act(clearButton(dialog()).props.onClick);
+  assert.deepEqual(useAuthor.getState().entries.b.document.metrics, {});
+  assert.deepEqual(useAuthor.getState().entries.b.document.slicers, {});
+  assert.deepEqual(useAuthor.getState().entries.a.document, draft("a").document);
 });
 
 for (const area of ["Author", "Metric Manager"]) {

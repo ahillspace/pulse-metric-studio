@@ -40,8 +40,9 @@ export const ConfigEditor = memo(function ConfigEditor() {
   const [dimensionPage, setDimensionPage] = useState(0);
   const [dimensionsOpen, setDimensionsOpen] = useState(false);
   const [hideUnused, setHideUnused] = useState(false);
-  const [clearing, setClearing] = useState(false);
+  const [clearDraftId, setClearDraftId] = useState<string | null>(null);
   useEffect(() => {
+    setClearDraftId(null);
     setPage(0);
     setDimensionPage(0);
     setDimensionsOpen(false);
@@ -161,7 +162,7 @@ export const ConfigEditor = memo(function ConfigEditor() {
             !Object.keys(document.metrics).length &&
             !Object.keys(document.slicers).length
           }
-          onClick={() => setClearing(true)}
+          onClick={() => setClearDraftId(entry.record.id)}
         >
           Clear configuration
         </button>
@@ -332,20 +333,22 @@ export const ConfigEditor = memo(function ConfigEditor() {
         />
       )}
 
-      {clearing && (
+      {clearDraftId === entry.record.id && (
         <Modal
           title="Clear configuration?"
-          onClose={() => setClearing(false)}
+          onClose={() => setClearDraftId(null)}
           actions={
             <>
-              <button className="btn" onClick={() => setClearing(false)}>
+              <button className="btn" onClick={() => setClearDraftId(null)}>
                 Cancel
               </button>
               <button
                 className="btn danger"
                 onClick={() => {
-                  useAuthor.getState().clearConfiguration();
-                  setClearing(false);
+                  const author = useAuthor.getState();
+                  if (author.activeId !== clearDraftId) return;
+                  author.clearConfiguration();
+                  setClearDraftId(null);
                 }}
               >
                 Clear configuration
