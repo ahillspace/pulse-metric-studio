@@ -253,6 +253,32 @@ test('authoring and publication reject selected raw IDs shared by distinct logic
   }
 });
 
+test('a hidden saved date cannot silently switch to the same raw ID in another table', async () => {
+  const { normalizeVdsToCatalog } = await import('@pulse-metric-studio/core');
+  const date = { name: 'Date', role: 'DIMENSION', dataType: 'DATE' };
+  const loadCatalog = (refreshed: boolean) => normalizeVdsToCatalog({ fieldGroups: [
+    { logicalTableId: 'orders', fields: [
+      { name: 'Sales', role: 'MEASURE', dataType: 'REAL' },
+      { name: 'Region', role: 'DIMENSION', dataType: 'STRING' },
+      { ...date, isHidden: refreshed },
+    ] },
+    { logicalTableId: 'returns', fields: refreshed ? [date] : [] },
+  ] }, { luid: 'ds', name: 'Fixture' }, 'vds');
+  const metrics = { Sales: metric({ fieldId: 'Sales', timeDimensionFieldId: 'Date', aggregation: 'SUM' }) };
+  const slicers = { Region: { fieldId: 'Region', fieldLabel: 'Region', active: true } };
+  const saved = { ...emptyPulseDocument(), metrics, slicers };
+  assert.deepEqual(validatePulseDocument(saved, loadCatalog(false)), []);
+
+  const current = loadCatalog(true);
+  const input = { catalog: current, metrics, slicers };
+  const issues = validatePulseDocument(saved, current);
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0].field, 'Date');
+  assert.match(issues[0].message, /ambiguous Pulse field reference/);
+  assert.deepEqual(validateSelection(input), issues);
+  assert.throws(() => buildCreatePayloads(input), /ambiguous Pulse field reference/);
+});
+
 test('repeated metadata and unselected duplicate IDs do not block other fields', () => {
   const measure = field({ id: 'Sales', role: 'MEASURE', logicalTableId: 'orders' });
   const dimension = field({ id: 'Region', role: 'DIMENSION', logicalTableId: 'orders' });

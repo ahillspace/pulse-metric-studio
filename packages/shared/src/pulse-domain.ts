@@ -254,6 +254,7 @@ export function ambiguousPulseFieldIssues(
     ...catalog.measures,
     ...catalog.dimensions,
     ...catalog.timeDimensions,
+    ...catalog.excluded.map(({ field }) => field),
   ]) {
     if (!logicalTableId || !selected.has(id)) continue;
     if (tables.has(id) && tables.get(id) !== logicalTableId) ambiguous.add(id);
