@@ -89,26 +89,41 @@ export async function runPacedMutationBlocks<T, R>(
   worker: (item: T, index: number) => Promise<R>,
   isStopped?: () => boolean,
 ): Promise<R[]> {
-  const results: R[] = [];
-  for (let offset = 0; offset < items.length; offset += TABLEAU_MUTATION_BLOCK_SIZE) {
-    if (offset > 0 && !isStopped?.()) await pause(TABLEAU_MUTATION_BLOCK_PAUSE_MS);
-    results.push(...await Promise.all(
-      items.slice(offset, offset + TABLEAU_MUTATION_BLOCK_SIZE).map((item, index) => worker(item, offset + index)),
-    ));
-  }
-  return results;
+  return new TableauMutationPacer().runBlocks(items, worker, isStopped);
 }
 
 /**
- * Paces writes that must be sent one at a time: after every
- * {@link TABLEAU_MUTATION_BLOCK_SIZE} sends, the next send waits for the pause.
+ * Shares one block limit across serial writes and groups of concurrent writes.
+ * Await each call before starting the next.
  */
 export class TableauMutationPacer {
-  private sent = 0;
+  private scheduled = 0;
+
+  private get pauseDue(): boolean {
+    return this.scheduled > 0 && this.scheduled % TABLEAU_MUTATION_BLOCK_SIZE === 0;
+  }
 
   async send<T>(write: () => Promise<T>): Promise<T> {
-    if (this.sent > 0 && this.sent % TABLEAU_MUTATION_BLOCK_SIZE === 0) await pause(TABLEAU_MUTATION_BLOCK_PAUSE_MS);
-    this.sent++;
+    if (this.pauseDue) await pause(TABLEAU_MUTATION_BLOCK_PAUSE_MS);
+    this.scheduled++;
     return write();
+  }
+
+  /** Like runPacedMutationBlocks, filling any space left by earlier writes first. */
+  async runBlocks<T, R>(
+    items: readonly T[],
+    worker: (item: T, index: number) => Promise<R>,
+    isStopped?: () => boolean,
+  ): Promise<R[]> {
+    const results: R[] = [];
+    while (results.length < items.length) {
+      if (this.pauseDue && !isStopped?.()) await pause(TABLEAU_MUTATION_BLOCK_PAUSE_MS);
+      const offset = results.length;
+      const space = TABLEAU_MUTATION_BLOCK_SIZE - this.scheduled % TABLEAU_MUTATION_BLOCK_SIZE;
+      const block = items.slice(offset, offset + space);
+      this.scheduled += block.length;
+      results.push(...await Promise.all(block.map((item, index) => worker(item, offset + index))));
+    }
+    return results;
   }
 }

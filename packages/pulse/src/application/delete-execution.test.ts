@@ -115,6 +115,41 @@ test('reviewed metric deletion waits for each group of five, then pauses before 
   }
 });
 
+for (const definitionCount of [2, 5]) {
+  test(`mixed deletion keeps the five-write pause across ${definitionCount} definitions and five metrics`, async (t) => {
+    const definitions = Array.from({ length: definitionCount }, (_, index) => `definition-${index}`);
+    const metrics = metricIds.slice(0, 5);
+    const expected = [...definitions, ...metrics];
+    const calls: string[] = [];
+    const first = deferred();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const operation = executeDeletes(session, [
+      ...definitions.map(definitionId => ({ definitionId, name: definitionId, metricIds: [] })),
+      ...metrics.map(metricId => ({ name: metricId, metricIds: [metricId] })),
+    ], {
+      deleteDefinition: async (_owner, id) => {
+        calls.push(id);
+        if (id === definitions[0]) await first.promise;
+      },
+      deleteMetric: async (_owner, id) => { calls.push(id); },
+    });
+
+    await setImmediate();
+    assert.deepEqual(calls, [definitions[0]], 'Definitions must still be deleted serially.');
+    first.resolve();
+    await setImmediate();
+    t.mock.timers.tick(TABLEAU_MUTATION_BLOCK_PAUSE_MS - 1);
+    await setImmediate();
+    assert.deepEqual(calls, expected.slice(0, 5));
+    t.mock.timers.tick(1);
+    const result = await Promise.race([operation, setImmediate()]);
+    assert.ok(result);
+    assert.deepEqual(calls, expected);
+    assert.equal(result.definitionsDeleted, definitionCount);
+    assert.equal(result.metricsDeleted, metrics.length);
+  });
+}
+
 test('a stopped deletion finishes reporting unsent targets without another block pause', async (t) => {
   const calls: string[] = [];
   const start = await reviewedDeletion(async (_owner, id) => {

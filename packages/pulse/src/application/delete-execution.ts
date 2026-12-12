@@ -1,5 +1,5 @@
 import type { TableauSession } from "@pulse-metric-studio/core";
-import { runPacedMutationBlocks, tableauMutationProgress, TableauError, TableauMutationPacer } from "@pulse-metric-studio/core";
+import { tableauMutationProgress, TableauError, TableauMutationPacer } from "@pulse-metric-studio/core";
 import type { PulseDeleteResult } from "@pulse-metric-studio/shared";
 import { pulseOperationErrorMessage } from '../pulse/operation-errors.js';
 import { deleteDefinition, deleteMetric } from "../pulse/pulse-client.js";
@@ -60,7 +60,7 @@ export async function executeDeletes(
 
   // Definition deletes cascade to every metric under them, so they go one at a
   // time and the batch can stop before the next one is sent.
-  const definitionPacer = new TableauMutationPacer();
+  const pacer = new TableauMutationPacer();
   for (const entry of entries.filter((candidate) => candidate.definitionId)) {
     if (stopped) {
       settle({
@@ -72,7 +72,7 @@ export async function executeDeletes(
       continue;
     }
     try {
-      await definitionPacer.send(() => deps.deleteDefinition(session, entry.definitionId!));
+      await pacer.send(() => deps.deleteDefinition(session, entry.definitionId!));
       definitionsDeleted++;
       settle({ definitionId: entry.definitionId!, status: "deleted", sent: true });
     } catch (error) {
@@ -97,7 +97,7 @@ export async function executeDeletes(
     }
   }
   let metricsDeleted = 0;
-  const metricResults = await runPacedMutationBlocks(metricEntries, async (entry) => {
+  const metricResults = await pacer.runBlocks(metricEntries, async (entry) => {
         if (stopped) {
           settle({
             metricId: entry.metricId,
