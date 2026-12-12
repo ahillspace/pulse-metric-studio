@@ -172,6 +172,7 @@ See [`tableau-connections-api.ts`](../packages/web/src/tableau-connections-api.t
 
 Field discovery prefers VDS metadata and uses the Metadata API fallback where supported by the response.
 Raw provider field IDs remain the catalog identity used by authoring and serialization.
+Publication stops when the catalog reports distinct logical table IDs for the same selected raw field ID.
 Field identifiers retain exact values through prompts, validation, persistence, publication, and dimensional forks.
 JSON escaping protects prompt delimiters without rewriting field identities.
 Unknown proposal references produce explicit warnings instead of silently disappearing.
@@ -273,7 +274,8 @@ Failed navigation keeps the previous editor available.
 
 Publication verifies the initial metric's month-to-date timeframe through Tableau reads before resolving it for follow subscriptions.
 An unexpected timeframe retains the confirmed definition and records a resolution diagnostic.
-Successful empty reads remain pending while Tableau propagates the default metric.
+Publication excludes variants marked `is_default: false` even when their timeframe is month-to-date.
+Reads that return only these variants or no metrics leave resolution pending while Tableau propagates the default metric.
 Permission failures and malformed Pulse response contracts fail resolution immediately.
 Retryable read failures retain the final provider diagnostic when polling exhausts; a later healthy empty read restores pending visibility.
 Resolution failure preserves confirmed creation and explains skipped following without replaying the definition write.
@@ -476,6 +478,8 @@ Source reads retain their bounded worker pool.
 Explicit validation, authentication, permission, conflict, and throttling rejections are failed creations; timeouts, connection failures, server errors, and missing identifiers remain unknown.
 Unsent local refusals remain distinct from failed or unknown writes.
 Shared destinations retain their source mappings without multiplying destination counts.
+Only the primary result for a shared destination carries the normalized metric.
+Each alias keeps its own copy of `requestedSpecification` and points to the primary through `sharedWithSourceMetricId`.
 Publication default-metric resolution, receipts, and undo remain independent of Manager variant patches.
 The card uses the unique successful BAN summary sparkline, one successful period-over-period insight, and the highest-scored successful supporting insight.
 Tableau supplies the chart, facts, and markup.
@@ -529,7 +533,7 @@ The **Chat Completions compatibility** control in **Advanced settings** override
 Modern mode selects `max_completion_tokens`; legacy mode selects `max_tokens`.
 Contract selection happens before sending; the adapter never resubmits inference to try another token parameter.
 Changing compatibility requires a new successful connection test or authoring request before readiness turns green.
-The HTTP transport deadline covers headers and bounded body consumption.
+The HTTP request deadline covers provider endpoint lookup, response headers, and bounded body consumption.
 Successful response body timeouts and connection failures retain provider, model, and retry metadata and bypass model-format repair.
 For an error response, the HTTP status determines the classification if reading its diagnostic body fails.
 Caller cancellation retains its original reason; completed malformed or oversized provider bodies remain invalid-response failures.
