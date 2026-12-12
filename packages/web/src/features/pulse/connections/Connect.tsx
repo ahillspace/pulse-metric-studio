@@ -315,7 +315,7 @@ export function ConnectCard() {
 
   async function removeConnection(removeCredential: boolean): Promise<void> {
     if (!selected) return;
-    await runConnectionAction(async () => {
+    await runConnectionAction(async (ownerRevision) => {
       if (selected.storageKind === "os") {
         if (removeCredential) {
           if (!capability?.available || !selected.credentialRef) {
@@ -341,7 +341,7 @@ export function ConnectCard() {
       setConfirmDelete(false);
       selectConnection(null);
       await reloadConnections();
-      await useConnection.getState().init();
+      await useConnection.getState().reconcileActiveSession(ownerRevision);
       useNotices
         .getState()
         .show(
