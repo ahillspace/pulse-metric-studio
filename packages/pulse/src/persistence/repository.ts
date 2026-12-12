@@ -30,14 +30,11 @@ import type { PublishItemRow, PublishRunRow, WorkspaceRow } from "./rows.js";
 const MAX_DRAFT_RECORD_BYTES = 16 * 1024 * 1024;
 
 export const activePublishRuns = new Set<string>();
-function decodeDraft(row: WorkspaceRow): PulseDraftRecord {
-  if (row.schema_version !== 1)
-    throw new PulseApplicationError(
-      "draft_schema_unsupported",
-      "This draft requires a newer app.",
-      409,
-    );
-  return PulseDraftRecordSchema.parse({
+
+type DraftMetadataRow = Omit<WorkspaceRow, "document_json">;
+
+function draftMetadata(row: DraftMetadataRow) {
+  return {
     id: row.id,
     context: {
       connectionId: row.connection_id,
@@ -46,11 +43,55 @@ function decodeDraft(row: WorkspaceRow): PulseDraftRecord {
       datasourceLuid: row.datasource_luid,
     },
     datasourceName: row.datasource_name,
-    schemaVersion: 1,
+    schemaVersion: row.schema_version,
     revision: row.revision,
-    document: JSON.parse(row.document_json),
     updatedAt: row.updated_at,
+  };
+}
+
+function decodeDraft(row: WorkspaceRow): PulseDraftRecord {
+  if (row.schema_version !== 1)
+    throw new PulseApplicationError(
+      "draft_schema_unsupported",
+      "This draft requires a newer app.",
+      409,
+    );
+  return PulseDraftRecordSchema.parse({
+    ...draftMetadata(row),
+    document: JSON.parse(row.document_json),
   });
+}
+
+type ReceiptMetadataRow = Omit<
+  PublishRunRow,
+  "request_hash" | "user_id" | "follow_receipt_json"
+>;
+
+function receiptMetadata(row: ReceiptMetadataRow, hasUndoableItems: boolean) {
+  const context =
+    row.server_url && row.site_id
+      ? {
+          connectionId: row.connection_id,
+          serverUrl: row.server_url,
+          siteId: row.site_id,
+          datasourceLuid: row.datasource_luid,
+        }
+      : null;
+  const publishing = activePublishRuns.has(row.id);
+  return {
+    id: row.id,
+    context,
+    connectionId: row.connection_id,
+    datasourceLuid: row.datasource_luid,
+    datasourceName: row.datasource_name,
+    digestAudience: row.digest_audience ?? undefined,
+    siteContentUrl: row.site_content_url ?? undefined,
+    createdAt: row.created_at,
+    finishedAt: row.finished_at,
+    publishing,
+    interrupted: !publishing && row.finished_at === null,
+    undoEligible: Boolean(context) && !publishing && hasUndoableItems,
+  };
 }
 
 export class PulseRepository {
@@ -77,21 +118,9 @@ export class PulseRepository {
       .prepare(
         `SELECT id, connection_id, server_url, site_id, datasource_luid, datasource_name, schema_version, revision, updated_at FROM pulse_workspaces WHERE ${where} ORDER BY updated_at DESC, id LIMIT @limit OFFSET @offset`,
       )
-      .all({ ...parameters, limit, offset }) as WorkspaceRow[];
+      .all({ ...parameters, limit, offset }) as DraftMetadataRow[];
     const drafts = rows.map((row) =>
-      PulseDraftSummarySchema.parse({
-        id: row.id,
-        context: {
-          connectionId: row.connection_id,
-          serverUrl: row.server_url,
-          siteId: row.site_id,
-          datasourceLuid: row.datasource_luid,
-        },
-        datasourceName: row.datasource_name,
-        schemaVersion: row.schema_version,
-        revision: row.revision,
-        updatedAt: row.updated_at,
-      }),
+      PulseDraftSummarySchema.parse(draftMetadata(row)),
     );
     return { drafts, total, offset, limit };
   }
@@ -211,7 +240,7 @@ export class PulseRepository {
         `SELECT COUNT(*) AS total FROM pulse_publish_runs WHERE ${where}`,
       )
       .get({ search }) as { total: number };
-    type SummaryRow = Omit<PublishRunRow, "follow_receipt_json"> & {
+    type SummaryRow = ReceiptMetadataRow & {
       created_count: number;
       unknown_count: number;
       failed_count: number;
@@ -237,36 +266,15 @@ export class PulseRepository {
     `,
       )
       .all({ search, limit, offset }) as SummaryRow[];
-    const receipts = rows.map((row) => {
-      const context =
-        row.server_url && row.site_id
-          ? {
-              connectionId: row.connection_id,
-              serverUrl: row.server_url,
-              siteId: row.site_id,
-              datasourceLuid: row.datasource_luid,
-            }
-          : null;
-      const publishing = activePublishRuns.has(row.id);
-      return PulsePublishReceiptSummarySchema.parse({
-        id: row.id,
-        context,
-        connectionId: row.connection_id,
-        datasourceLuid: row.datasource_luid,
-        datasourceName: row.datasource_name,
-        digestAudience: row.digest_audience ?? undefined,
-        siteContentUrl: row.site_content_url ?? undefined,
-        createdAt: row.created_at,
-        finishedAt: row.finished_at,
-        publishing,
-        interrupted: !publishing && row.finished_at === null,
+    const receipts = rows.map((row) =>
+      PulsePublishReceiptSummarySchema.parse({
+        ...receiptMetadata(row, row.undo_count > 0),
         createdCount: row.created_count,
         unknownCount: row.unknown_count,
         failedCount: row.failed_count,
         unattemptedCount: row.unattempted_count,
-        undoEligible: Boolean(context) && !publishing && row.undo_count > 0,
-      });
-    });
+      }),
+    );
     return { receipts, total, offset, limit };
   }
   requestHash(id: string): string | null {
@@ -404,28 +412,11 @@ export class PulseRepository {
         ? JSON.parse(item.undo_diagnostic_json)
         : null,
     }));
-    const context =
-      row.server_url && row.site_id
-        ? {
-            connectionId: row.connection_id,
-            serverUrl: row.server_url,
-            siteId: row.site_id,
-            datasourceLuid: row.datasource_luid,
-          }
-        : null;
-    const publishing = activePublishRuns.has(row.id);
+    const hasUndoableItems = items.some(
+      (item) => item.creationStatus === "created" && item.undoStatus !== "deleted",
+    );
     return PulsePublishReceiptSchema.parse({
-      id: row.id,
-      context,
-      connectionId: row.connection_id,
-      datasourceLuid: row.datasource_luid,
-      datasourceName: row.datasource_name,
-      digestAudience: row.digest_audience ?? undefined,
-      siteContentUrl: row.site_content_url ?? undefined,
-      createdAt: row.created_at,
-      finishedAt: row.finished_at,
-      publishing,
-      interrupted: !publishing && row.finished_at === null,
+      ...receiptMetadata(row, hasUndoableItems),
       items,
       follow: JSON.parse(row.follow_receipt_json),
       createdCount: items.filter((item) => item.creationStatus === "created")
@@ -437,13 +428,6 @@ export class PulseRepository {
       unattemptedCount: items.filter(
         (item) => item.creationStatus === "not_attempted",
       ).length,
-      undoEligible:
-        Boolean(context) &&
-        !publishing &&
-        items.some(
-          (item) =>
-            item.creationStatus === "created" && item.undoStatus !== "deleted",
-        ),
     });
   }
 }
