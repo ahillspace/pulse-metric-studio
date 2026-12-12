@@ -178,6 +178,7 @@ Historical publication archives remain readable.
 The [migration tests](../packages/pulse/src/persistence/migrations.test.ts) cover these preservation boundaries in temporary SQLite databases.
 
 The separate [saved-secrets migration](../packages/core/src/secrets/migration.ts), `migrateSavedSecrets`, records `credentials:001` after moving legacy provider secrets and recreating eligible PAT entries.
+When recreating a shared PAT, the migration gives each connection its own entry and removes the old entry only when no saved connection still references it.
 It can also reseal encrypted PATs from an earlier OS-held data key under the local key file.
 This workflow spans SQLite and the OS store; it is not one atomic database transaction.
 An OS-store access failure leaves the migration unrecorded so the next launch retries; earlier completed steps can remain.

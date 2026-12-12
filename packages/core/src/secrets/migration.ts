@@ -129,6 +129,7 @@ function currentProfile(profile: LegacyProfile): StoredLlmProfile {
 /** Entries created now trust the system's credential tool, so app updates never prompt again. */
 async function recreatePats(db: Db, broker: CredentialBrokerVaultClient): Promise<void> {
   const rows = db.prepare("SELECT id, credential_ref FROM connections WHERE storage_kind = 'os' AND credential_ref IS NOT NULL").all() as Array<{ id: string; credential_ref: string }>;
+  const inUse = db.prepare("SELECT 1 FROM connections WHERE storage_kind = 'os' AND credential_ref = ?");
   for (const row of rows) {
     let secret: string;
     try {
@@ -143,7 +144,8 @@ async function recreatePats(db: Db, broker: CredentialBrokerVaultClient): Promis
     const ref = await broker.store('tableau-pat', secret);
     // The connection may have been saved again with a new PAT while this ran.
     const moved = db.prepare('UPDATE connections SET credential_ref = ? WHERE id = ? AND credential_ref = ?').run(ref, row.id, row.credential_ref).changes > 0;
-    await broker.delete(moved ? row.credential_ref : ref);
+    if (!moved) await broker.delete(ref);
+    else if (!inUse.get(row.credential_ref)) await broker.delete(row.credential_ref);
   }
 }
 

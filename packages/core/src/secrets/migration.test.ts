@@ -202,6 +202,23 @@ test('a legacy secret too long for the OS store is dropped so the provider asks 
   assert.equal(moved.credentialCommand, '/usr/local/bin/mint --secret abc');
 });
 
+test('every connection sharing a legacy PAT remains usable after migration', async () => {
+  const { db, profiles } = reset();
+  const broker = new FakeBroker();
+  broker.entries.set('cred_shared', 'legacy-pat-secret');
+  addConnection('first', 'os', 'cred_shared');
+  addConnection('second', 'os', 'cred_shared');
+
+  await migrateSavedSecrets({ broker, profiles });
+
+  assert.ok(db.prepare("SELECT 1 FROM _migrations WHERE key = 'credentials:001'").get());
+  assert.equal(broker.entries.has('cred_shared'), false);
+  assert.notEqual(connection('first').credential_ref, connection('second').credential_ref);
+  for (const id of ['first', 'second']) {
+    assert.equal(await broker.resolve(connection(id).credential_ref!), 'legacy-pat-secret');
+  }
+});
+
 test('a PAT saved again while the migration runs keeps its new entry', async () => {
   const { profiles } = reset();
   const broker = new FakeBroker();
