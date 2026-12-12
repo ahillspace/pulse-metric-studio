@@ -355,6 +355,45 @@ test("selecting ordinary variants for deletion never broadens to a definition or
 });
 
 
+test("Manager distinguishes filtered siblings when selecting and reviewing just one of them", async (t) => {
+  const fixture = await setup(t, "regional-deletion");
+  const source = inventory();
+  const definition = source.definitions[0];
+  definition.metrics = ["East", "West"].map((region, index) => ({
+    ...definition.metrics[0], metricId: `variant-${index}`, name: "Revenue",
+    isScoped: true, scopedState: "filtered",
+    filters: [{ field: "Region", operator: "OPERATOR_EQUAL", categorical_values: [{ string_value: region }] }],
+  }));
+  useRegistry.setState({ inventory: source, followState: null, loading: false });
+  const preview = t.mock.method(pulseApi, "previewDelete", async (input: Parameters<typeof pulseApi.previewDelete>[0]) => ({
+    ...input, previewFingerprint: "regional-plan", warnings: [],
+    targets: input.metricIds.map(id => ({
+      kind: "metric", id, name: "Revenue", definitionId: definition.definitionId,
+      inventoryComplete: true, affectedMetricIds: [id],
+    })),
+  }));
+  const renderer = await fixture.mount();
+  const button = (text: string) => renderer.root.find(node => node.type === "button" && node.children.includes(text));
+  act(() => button("Expand all").props.onClick());
+  const names = renderer.root.findAllByProps({ className: "pulse-metric-name" });
+  assert.match(names[0].children.join(""), /Region: East/);
+  assert.match(names[1].children.join(""), /Region: West/);
+  const west = renderer.root.find(node => node.type === "input" && node.props["aria-label"]?.includes("Region: West"));
+  act(() => west.props.onChange({ target: { checked: true } }));
+  await act(async () => { button("Delete selected").props.onClick(); });
+  assert.equal(preview.mock.callCount(), 1);
+  assert.deepEqual(useRegistry.getState().deletePlan?.metricIds, ["variant-1"]);
+  const review = renderer.root.findByProps({ role: "dialog" });
+  const text = review.findByProps({ className: "pulse-deletion-name" }).children.join("");
+  assert.match(text, /Revenue.*Month to date.*Region: West/);
+  assert.doesNotMatch(text, /East/);
+
+  act(() => useRegistry.setState({ inventory: { ...source, snapshotId: "replacement" } }));
+  const replaced = renderer.root.findByProps({ role: "dialog" });
+  assert.deepEqual(replaced.findByProps({ className: "pulse-deletion-name" }).children, ["Revenue"],
+    "a replacement inventory cannot supply filters for the reviewed snapshot");
+});
+
 test("deferred expansion cannot inspect a new row when pre-create counts finish later", async (t) => {
   const fixture = await setup(t, "deferred-expansion-create");
   const source = { ...inventory(), revision: 1, viewId: "pending-count-view" };

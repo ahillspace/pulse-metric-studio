@@ -27,6 +27,7 @@ import { Modal } from "../components/ui";
 export function MetricRow({
   variant,
   metric,
+  label = metric.name,
   selected,
   familySelection,
   highlighted,
@@ -37,6 +38,7 @@ export function MetricRow({
 }: {
   variant: MetricVariant;
   metric: PulseRegistryMetric;
+  label?: string;
   selected: boolean;
   familySelection: ReturnType<typeof selectionState>;
   highlighted: boolean;
@@ -61,7 +63,7 @@ export function MetricRow({
       <input
         className="metric-source-checkbox"
         type="checkbox"
-        aria-label={`Select ${metric.name} - ${variant.timeframeLabel}`}
+        aria-label={`Select ${label} - ${variant.timeframeLabel}`}
         checked={selected}
         onChange={(event) => onSelectionChange(event.target.checked)}
       />
@@ -86,12 +88,17 @@ export function MetricRow({
         {variant.timeframeLabel}
       </button>
       {scoped && <span className="pulse-scope-label">Scoped</span>}
-      <span className="pulse-metric-name">{metric.name}</span>
+      <span
+        className="pulse-metric-name"
+        style={label !== metric.name ? { whiteSpace: "normal" } : undefined}
+      >
+        {label}
+      </span>
       {onPreview && (
         <button
           className="btn small pulse-registry-icon"
           type="button"
-          aria-label={`Preview ${metric.name}`}
+          aria-label={`Preview ${label}`}
           title="Preview metric"
           aria-pressed={previewed}
           onClick={onPreview}
@@ -470,6 +477,38 @@ export function FollowersList({ definition }: { definition: DefinitionNode }) {
   );
 }
 
+// Index the whole inventory so even a single selected or visible sibling stays identifiable.
+export function siblingMetricLabels(metrics: PulseRegistryMetric[]) {
+  const byName = new Map<string, PulseRegistryMetric[]>();
+  for (const metric of metrics) {
+    const key = JSON.stringify([metric.definitionId, metric.name]);
+    const siblings = byName.get(key);
+    if (siblings) siblings.push(metric);
+    else byName.set(key, [metric]);
+  }
+  const labels = new Map<string, { row: string; review: string }>();
+  for (const siblings of byName.values()) {
+    if (siblings.length < 2) continue;
+    const counts = new Map<string, number>();
+    for (const metric of siblings) {
+      const scope = dimensionalFilterSummary(metric.filters ?? []);
+      const row = [metric.name, scope].filter(Boolean).join(" - ");
+      const review = [metric.name, metric.timeframeLabel, scope].filter(Boolean).join(" - ");
+      labels.set(metric.metricId, { row, review });
+      counts.set(review, (counts.get(review) ?? 0) + 1);
+    }
+    // A shortened filter list or an unsupported filter can still leave a tie.
+    for (const { metricId } of siblings) {
+      const label = labels.get(metricId)!;
+      if (counts.get(label.review)! > 1) {
+        label.row += ` - ID ${metricId}`;
+        label.review += ` - ID ${metricId}`;
+      }
+    }
+  }
+  return labels;
+}
+
 export function reviewedMetricLabel(
   metricId: string,
   metrics: ReadonlyMap<string, PulseRegistryMetric>,
@@ -625,15 +664,16 @@ function dimensionalFilterSummary(filters: unknown[]): string {
       const record = filter as Record<string, unknown>;
       const field = typeof record.field === "string" ? record.field.trim() : "";
       if (!field) return "";
+      if (record.operator !== undefined && record.operator !== "OPERATOR_EQUAL" &&
+        record.operator !== "OPERATOR_NOT_EQUAL") return field;
       const values = Array.isArray(record.categorical_values)
         ? record.categorical_values
-            .map((value) =>
-              value && typeof value === "object"
-                ? String(
-                    (value as Record<string, unknown>).string_value ?? "",
-                  ).trim()
-                : "",
-            )
+            .map((value) => {
+              const text = value && typeof value === "object"
+                ? (value as Record<string, unknown>).string_value
+                : undefined;
+              return typeof text === "string" ? text.trim() : "";
+            })
             .filter(Boolean)
         : [];
       if (!values.length) return field;

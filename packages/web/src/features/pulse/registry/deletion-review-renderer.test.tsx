@@ -165,6 +165,29 @@ test("Manager deletion review uses fresh names for renamed resources and a sibli
   assert.match(html, /Delete reviewed resources/);
 });
 
+test("named definition children retain exact identities when their filter summaries collide", (t) => {
+  const render = reviewFixture(t);
+  const definition = useRegistry.getState().inventory!.definitions[0];
+  for (const [index, metric] of definition.metrics.entries()) {
+    metric.name = "Revenue";
+    metric.filters = [
+      { field: "State", operator: "OPERATOR_EQUAL",
+        categorical_values: ["Iowa", "Ohio", "Texas", index ? "Utah" : "Vermont"].map(string_value => ({ string_value })) },
+      { field: "Region", operator: "UNKNOWN", categorical_values: [{ string_value: "West" }] },
+      { field: "Category", categorical_values: [{ string_value: { value: "unsupported" } }] },
+    ];
+  }
+  const html = render([{
+    kind: "definition", id: definition.definitionId, name: definition.name,
+    definitionId: definition.definitionId, inventoryComplete: true,
+    affectedMetricIds: definition.metrics.map(metric => metric.metricId),
+    affectedMetrics: definition.metrics.map(metric => ({ id: metric.metricId, name: metric.name, followerCount: null })),
+  }]);
+  assert.match(html, /Revenue[^<]*State: Iowa, Ohio, Texas \+1 more[^<]*cached-month/);
+  assert.match(html, /Revenue[^<]*State: Iowa, Ohio, Texas \+1 more[^<]*cached-region/);
+  assert.doesNotMatch(html, /West|\[object Object\]/);
+});
+
 test("Manager deletion review discloses exact IDs for missing plan names, including cached fallbacks and unknown resources", (t) => {
   const render = reviewFixture(t);
   const rawUuid = "00000000-0000-4000-8000-000000000004";

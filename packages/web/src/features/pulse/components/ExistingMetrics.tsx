@@ -21,6 +21,7 @@ import {
   flattenMetrics,
   cleanName,
   previewSourceLabel,
+  siblingMetricLabels,
   reviewedMetricLabel,
   reviewedDefinitionLabel,
   ReviewedResourceId,
@@ -123,6 +124,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
     () => flattenMetrics(existing?.definitions ?? []),
     [existing],
   );
+  const siblingLabels = useMemo(() => siblingMetricLabels(allMetrics), [allMetrics]);
   const metricById = useMemo(
     () => new Map(allMetrics.map((metric) => [metric.metricId, metric])),
     [allMetrics],
@@ -266,6 +268,19 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
   const followerDefinition = followersOf
     ? definitionById.get(followersOf)
     : null;
+  const renderReviewedMetric = (Tag: "strong" | "span", id: string, name: string, definitionId: string | null) => {
+    const metric = metricById.get(id);
+    const label = reviewedMetricLabel(id, metricById, name);
+    const sibling = registry.deletePlan?.snapshotId === existing?.snapshotId &&
+      metric?.definitionId === definitionId && metric.name === label
+      ? siblingLabels.get(id)
+      : undefined;
+    return (
+      <Tag className="pulse-deletion-name" style={sibling ? { whiteSpace: "normal", overflowWrap: "anywhere" } : undefined}>
+        {sibling?.review ?? label}
+      </Tag>
+    );
+  };
   const deletionReviewOpen = Boolean(registry.deletePlan || registry.deleteLoading || registry.deleteError);
   const dialogOpen = followOpen || variantsOpen || Boolean(followerDefinition) || deletionReviewOpen;
   return (
@@ -502,6 +517,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
                           key={variant.metricId}
                           variant={variant}
                           metric={metricById.get(variant.metricId)!}
+                          label={siblingLabels.get(variant.metricId)?.row}
                           selected={selectedIdSet.has(variant.metricId)}
                           familySelection={familySelectionByMetricId.get(variant.metricId)!}
                           highlighted={createdMetricIds.has(
@@ -625,9 +641,9 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
                   return (
                     <li key={`${target.kind}-${target.id}`}>
                       <div className="pulse-deletion-row">
-                        <strong className="pulse-deletion-name">{target.kind === "metric"
-                          ? reviewedMetricLabel(target.id, metricById, target.name)
-                          : reviewedDefinitionLabel(target.id, definitionById, target.name)}</strong>
+                        {target.kind === "metric"
+                          ? renderReviewedMetric("strong", target.id, target.name, target.definitionId)
+                          : <strong className="pulse-deletion-name">{reviewedDefinitionLabel(target.id, definitionById, target.name)}</strong>}
                         {ownFollowers && (
                           <ReviewedMetricFollowers
                             key={`${contextKey}-${registry.deletePlan!.previewFingerprint}-${target.id}`}
@@ -652,7 +668,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
                             {children.map((metric) => (
                               <li key={metric.id}>
                                 <div className="pulse-deletion-row">
-                                  <span className="pulse-deletion-name">{reviewedMetricLabel(metric.id, metricById, metric.name)}</span>
+                                  {renderReviewedMetric("span", metric.id, metric.name, target.id)}
                                   <ReviewedMetricFollowers
                                     key={`${contextKey}-${registry.deletePlan!.previewFingerprint}-${metric.id}`}
                                     followerCount={metric.followerCount}
