@@ -239,11 +239,16 @@ main() {
         fail "Could not replace ${app_path}. The installed version was not changed."
     fi
     if ! mv "$staged_app" "$app_path"; then
+        move_error="Could not move Pulse Metric Studio into ${install_dir}."
         if [ -e "$old_app" ]; then
-            mv "$old_app" "$app_path" || true
+            if mv "$old_app" "$app_path"; then
+                move_error="$move_error The previous version was put back."
+            else
+                move_error="$move_error Could not restore the previous version. It remains at ${old_app}."
+            fi
         fi
-        rm -rf "$staged_app"
-        fail "Could not move Pulse Metric Studio into ${install_dir}. The previous version was put back."
+        rm -rf "$staged_app" || move_error="$move_error Could not remove ${staged_app}."
+        fail "$move_error"
     fi
     rm -rf "$old_app"
     # Neither gh nor curl quarantines downloads, but strip the flag anyway so Gatekeeper

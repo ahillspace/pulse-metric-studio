@@ -64,7 +64,13 @@ hdiutil() {
     printf new > "$1/Pulse Metric Studio.app/version"
 }
 ditto() { record copy; cp -R "$1" "$2"; }
-mv() { record replace; command mv "$@"; }
+mv() {
+    record replace
+    case "$TEST_FAILURE:$1" in
+        promote:*.new.*|restore:*.new.*|restore:*.old.*) return 1 ;;
+    esac
+    command mv "$@"
+}
 set -- "$TEST_ACTION" --install-dir ./apps --no-launch
 [ "$TEST_UPDATE" != 1 ] || set -- "$@" --update
 . "$TEST_INSTALLER"
@@ -192,13 +198,16 @@ function runInstaller(platform, action, close, update = false, custom = false, u
     });
     assert.ifError(result.error);
     const events = fs.existsSync(path.join(temporary, 'events')) ? fs.readFileSync(path.join(temporary, 'events'), 'utf8').trim().split(/\r?\n/) : [];
+    const staged = fs.readdirSync(path.dirname(app)).filter((name) => name.startsWith('.Pulse Metric Studio.app.'));
+    const backup = staged.find((name) => name.startsWith('.Pulse Metric Studio.app.old.'));
     return {
       status: result.status, output: result.stdout + result.stderr, events,
       version: fs.existsSync(path.join(app, 'version')) ? fs.readFileSync(path.join(app, 'version'), 'utf8').trim() : null,
       channel: fs.existsSync(path.join(data, 'update-channel')),
       updateError: fs.existsSync(path.join(data, 'update-error')) ? fs.readFileSync(path.join(data, 'update-error'), 'utf8') : null,
       durable: fs.readFileSync(path.join(data, 'durable-state'), 'utf8'),
-      staged: fs.readdirSync(path.dirname(app)).filter((name) => name.startsWith('.Pulse Metric Studio.app.')),
+      staged,
+      backupVersion: backup && fs.readFileSync(path.join(path.dirname(app), backup, 'version'), 'utf8'),
       downloads: fs.readdirSync(temporary).filter((name) => name.startsWith('pulse-metric-studio-install.')),
     };
   } finally {
@@ -310,6 +319,37 @@ for (const [failure, diagnostic] of [['mktemp', /temporary directory/i], ['mount
     });
   }
 }
+
+test('macOS failed promotion at an empty destination does not claim a restore', { skip: !shell }, () => {
+  const result = runInstaller('macOS', 'install', 'closed', false, true, '', false, false, 'promote');
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /could not move/i);
+  assert.doesNotMatch(result.output, /previous version|put back|restored/i);
+  assert.equal(result.version, 'old');
+});
+
+test('macOS failed promotion restores and reopens the previous app', { skip: !shell }, () => {
+  const result = runInstaller('macOS', 'install', 'closed', true, false, '', false, false, 'promote');
+  assert.equal(result.status, 1, result.output);
+  assert.equal(result.version, 'old');
+  assert.deepEqual(result.staged, []);
+  assert.match(result.updateError ?? '', /previous version was put back/i);
+  assert.ok(result.events.includes('launch'));
+});
+
+test('macOS failed restore preserves the previous app and reports its location', { skip: !shell }, () => {
+  const result = runInstaller('macOS', 'install', 'closed', true, false, '', false, false, 'restore');
+  assert.equal(result.status, 1, result.output);
+  assert.equal(result.version, null);
+  assert.equal(result.events.includes('launch'), false);
+  assert.equal(result.staged.length, 1);
+  assert.equal(result.backupVersion, 'old');
+  for (const diagnostic of [result.output, result.updateError ?? '']) {
+    assert.match(diagnostic, /could not restore/i);
+    assert.doesNotMatch(diagnostic, /put back/i);
+    assert.ok(diagnostic.includes(`./apps/${result.staged[0]}`));
+  }
+});
 
 test('macOS uninstall leaves a different installation running with its update channel', { skip: !shell }, () => {
   const result = runInstaller('macOS', 'uninstall', 'success', false, true);
