@@ -8,10 +8,12 @@ const session: TableauSession = { serverUrl: 'https://example.test', siteContent
 
 test('opt-in JSON byte limit cancels a streamed body without content-length', async () => {
   let cancelled = false;
-  globalThis.fetch = async () => new Response(new ReadableStream({
+  // Load Node's fetch classes before the request deadline starts.
+  const response = new Response(new ReadableStream({
     start(controller) { controller.enqueue(new Uint8Array(17)); },
     cancel() { cancelled = true; },
   }));
+  globalThis.fetch = async () => response;
   await assert.rejects(getJson(session, '/api/-/fixture', undefined, 100, 16), /exceeds the permitted size/);
   assert.equal(cancelled, true);
 });
