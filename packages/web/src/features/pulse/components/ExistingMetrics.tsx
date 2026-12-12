@@ -268,16 +268,15 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
   const followerDefinition = followersOf
     ? definitionById.get(followersOf)
     : null;
+  // A pending refresh can replace the inventory while the original plan is open.
+  const matchesReviewedSnapshot = registry.deletePlan?.snapshotId === existing?.snapshotId;
   const renderReviewedMetric = (Tag: "strong" | "span", id: string, name: string, definitionId: string | null) => {
-    const metric = metricById.get(id);
-    const label = reviewedMetricLabel(id, metricById, name);
-    const sibling = registry.deletePlan?.snapshotId === existing?.snapshotId &&
-      metric?.definitionId === definitionId && metric.name === label
-      ? siblingLabels.get(id)
-      : undefined;
+    const metrics = matchesReviewedSnapshot && metricById.get(id)?.definitionId === definitionId ? metricById : undefined;
+    const sibling = metrics && siblingLabels.get(id)?.review;
+    const label = reviewedMetricLabel(id, metrics, name, sibling);
     return (
-      <Tag className="pulse-deletion-name" style={sibling ? { whiteSpace: "normal", overflowWrap: "anywhere" } : undefined}>
-        {sibling?.review ?? label}
+      <Tag className="pulse-deletion-name" style={label === sibling ? { whiteSpace: "normal", overflowWrap: "anywhere" } : undefined}>
+        {label}
       </Tag>
     );
   };
@@ -643,7 +642,9 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
                       <div className="pulse-deletion-row">
                         {target.kind === "metric"
                           ? renderReviewedMetric("strong", target.id, target.name, target.definitionId)
-                          : <strong className="pulse-deletion-name">{reviewedDefinitionLabel(target.id, definitionById, target.name)}</strong>}
+                          : <strong className="pulse-deletion-name">
+                              {reviewedDefinitionLabel(target.id, matchesReviewedSnapshot ? definitionById : undefined, target.name)}
+                            </strong>}
                         {ownFollowers && (
                           <ReviewedMetricFollowers
                             key={`${contextKey}-${registry.deletePlan!.previewFingerprint}-${target.id}`}

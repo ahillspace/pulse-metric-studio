@@ -511,12 +511,14 @@ export function siblingMetricLabels(metrics: PulseRegistryMetric[]) {
 
 export function reviewedMetricLabel(
   metricId: string,
-  metrics: ReadonlyMap<string, PulseRegistryMetric>,
+  metrics: ReadonlyMap<string, PulseRegistryMetric> | undefined,
   planName?: string,
+  siblingLabel?: string,
 ): string {
   const freshName = meaningfulResourceName(planName, metricId);
+  const metric = metrics?.get(metricId);
+  if (metric && siblingLabel && (!freshName || freshName === metric.name)) return siblingLabel;
   if (freshName) return freshName;
-  const metric = metrics.get(metricId);
   return metric
     ? forkFriendlyName(metric, metric.name, metricId)
     : "Metric name unavailable";
@@ -524,11 +526,11 @@ export function reviewedMetricLabel(
 
 export function reviewedDefinitionLabel(
   definitionId: string,
-  definitions: ReadonlyMap<string, DefinitionNode>,
+  definitions: ReadonlyMap<string, DefinitionNode> | undefined,
   planName: string,
 ): string {
   return meaningfulResourceName(planName, definitionId) ??
-    meaningfulResourceName(definitions.get(definitionId)?.name, definitionId) ??
+    meaningfulResourceName(definitions?.get(definitionId)?.name, definitionId) ??
     "Definition name unavailable";
 }
 

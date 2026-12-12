@@ -394,6 +394,51 @@ test("Manager distinguishes filtered siblings when selecting and reviewing just 
     "a replacement inventory cannot supply filters for the reviewed snapshot");
 });
 
+test("a refresh completing during deletion review cannot relabel the unnamed target", async (t) => {
+  const fixture = await setup(t, "unnamed-regional-deletion");
+  const source = inventory();
+  const definition = source.definitions[0];
+  definition.name = "Revenue";
+  const filters = (region: string) => [{ field: "Region", operator: "OPERATOR_EQUAL", categorical_values: [{ string_value: region }] }];
+  definition.metrics = ["East", "West"].map((region, index) => ({
+    ...definition.metrics[0], metricId: `variant-${index}`, name: `variant-${index}`,
+    isScoped: true, scopedState: "filtered", filters: filters(region),
+  }));
+  const next = structuredClone(source);
+  next.snapshotId = "replacement";
+  next.definitions[0].metrics[1].filters = filters("North");
+  const pending = deferred<typeof source>();
+  t.mock.method(registryApi, "inventory", async () => pending.promise);
+  t.mock.method(registryApi, "throttle", async () => ({ throttled: false, retryAt: null, serverTime: Date.now(), reason: null }));
+  t.mock.method(registryApi, "followState", async () => completeReadState());
+  t.mock.method(pulseApi, "previewDelete", async (input: Parameters<typeof pulseApi.previewDelete>[0]) => ({
+    ...input, previewFingerprint: "unnamed-plan", warnings: [],
+    targets: input.metricIds.map(id => ({ kind: "metric", id, name: id, definitionId: definition.definitionId,
+      inventoryComplete: true, affectedMetricIds: [id] })),
+  }));
+  useRegistry.setState({ inventory: source, followState: null, loading: false });
+  const renderer = await fixture.mount();
+  const dialog = () => renderer.root.findByProps({ role: "dialog" });
+  const reviewed = () => dialog().findByProps({ className: "pulse-deletion-name" }).children.join("");
+  act(() => renderer.root.findByProps({ className: "pulse-expand-button" }).props.onClick());
+  const west = renderer.root.find(node => node.type === "input" && node.props["aria-label"]?.includes("Region: West"));
+  act(() => west.props.onChange({ target: { checked: true } }));
+  let refresh!: Promise<void>;
+  await act(async () => { refresh = useRegistry.getState().refresh(); });
+  try {
+    const remove = renderer.root.find(node => node.type === "button" && node.children.includes("Delete selected"));
+    assert.equal(remove.props.disabled, false);
+    await act(async () => { remove.props.onClick(); });
+    assert.match(reviewed(), /Revenue.*Region: West/);
+  } finally {
+    await act(async () => { pending.resolve(next); await refresh; });
+  }
+  assert.equal(useRegistry.getState().inventory?.snapshotId, "replacement");
+  assert.equal(useRegistry.getState().deletePlan?.snapshotId, source.snapshotId);
+  assert.equal(reviewed(), "Metric name unavailable");
+  assert.deepEqual(dialog().findByType("code").children, ["variant-1"]);
+});
+
 test("deferred expansion cannot inspect a new row when pre-create counts finish later", async (t) => {
   const fixture = await setup(t, "deferred-expansion-create");
   const source = { ...inventory(), revision: 1, viewId: "pending-count-view" };

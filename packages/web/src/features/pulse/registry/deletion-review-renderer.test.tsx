@@ -188,6 +188,49 @@ test("named definition children retain exact identities when their filter summar
   assert.doesNotMatch(html, /West|\[object Object\]/);
 });
 
+test("unnamed siblings show their distinct timeframes and keep exact ID disclosures", (t) => {
+  const render = reviewFixture(t);
+  const definition = useRegistry.getState().inventory!.definitions[0];
+  definition.name = "Revenue";
+  for (const [index, metric] of definition.metrics.entries()) {
+    metric.name = metric.metricId;
+    metric.timeframeLabel = index ? "Year to date" : "Month to date";
+    metric.filters = [{ field: "Region", operator: "OPERATOR_EQUAL", categorical_values: [{ string_value: "West" }] }];
+  }
+  const html = render([{
+    kind: "definition", id: definition.definitionId, name: definition.name,
+    definitionId: definition.definitionId, inventoryComplete: true,
+    affectedMetricIds: definition.metrics.map(metric => metric.metricId),
+    affectedMetrics: definition.metrics.map(metric => ({ id: metric.metricId, name: metric.metricId, followerCount: null })),
+  }]);
+  assert.match(html, /Revenue - Month to date - Region: West/);
+  assert.match(html, /Revenue - Year to date - Region: West/);
+  assert.equal((html.match(/Exact metric ID/g) ?? []).length, 2);
+});
+
+test("review does not borrow a fallback name from another parent or snapshot", (t) => {
+  const render = reviewFixture(t);
+  const cached = useRegistry.getState().inventory!;
+  const id = "cached-region";
+  const metric = render([{
+    kind: "metric", id, name: id, definitionId: "other-parent",
+    inventoryComplete: true, affectedMetricIds: [id],
+  }]);
+  assert.match(metric, /Metric name unavailable/);
+  assert.doesNotMatch(metric, /Cached Regional Revenue|Region: West/);
+  useRegistry.setState({ inventory: { ...cached, snapshotId: "other-snapshot" } });
+  const definitionId = cached.definitions[0].definitionId;
+  const definition = render([{
+    kind: "definition", id: definitionId, name: definitionId, definitionId,
+    inventoryComplete: true, affectedMetricIds: [id], affectedMetrics: [{ id, name: id, followerCount: 7 }],
+  }]);
+  assert.match(definition, /Definition name unavailable/);
+  assert.match(definition, /Metric name unavailable/);
+  assert.match(definition, /7 followers/);
+  assert.match(definition, /Exact definition ID/);
+  assert.match(definition, /Exact metric ID/);
+});
+
 test("Manager deletion review discloses exact IDs for missing plan names, including cached fallbacks and unknown resources", (t) => {
   const render = reviewFixture(t);
   const rawUuid = "00000000-0000-4000-8000-000000000004";
