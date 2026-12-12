@@ -153,6 +153,8 @@ An old-owner authentication expiry permits a status check that reconciles the ac
 A newer observed activation or deliberate disconnect cancels that reconciliation.
 Activation and disconnection use connection identity and session generation to protect a newer activation from an older request.
 Requests capture their authenticated owner before dispatch; late authentication errors and terminated receipts cannot expire a replacement session.
+Metric Manager can show a terminated operation's results on its original draft while disconnected.
+Dismissing the results or activating another session ends that access.
 Connection checks query the authenticated user's profile using the captured user ID.
 They also capture the request token before updating authentication or access facts.
 A changed token permits one fresh check; an obsolete rejection cannot clear the refreshed session.
@@ -302,6 +304,9 @@ Shared [`pulse-domain.ts`](../packages/shared/src/pulse-domain.ts), [`pulse-prop
 ## Handle an interrupted operation
 
 The app does not replay publications when it restarts.
+While the app is open, Author keeps the original command ID when a submitted publication loses its response or Tableau session.
+Check publication result reads the local receipt, even when Tableau is disconnected.
+Only a missing receipt offers Retry publication, which resubmits the same reviewed command and can create definitions if the original request never arrived.
 An interrupted request can have a confirmed creation, a confirmed rejection, an unknown outcome, or an item never attempted.
 Inventory visibility is separate from creation: a definition can be confirmed while its default metric is still pending.
 
@@ -551,6 +556,8 @@ App proposal review, publication receipts, and undo apply only to operations per
 Local account profiles store a launch command and an explicit model.
 They reject API secrets, credential commands, endpoints, custom headers, and cloud-provider routing fields.
 Changing a profile to a local account protocol removes incompatible saved credentials from that profile.
+Changing API authentication also clears previously saved keys, credential commands and custom headers unless the user supplies replacements.
+Settings warns about this before saving.
 Other profiles retain their credentials, IDs, and configuration.
 Deleting a Pulse profile does not sign out its CLI.
 Deleting the active profile leaves AI unselected.

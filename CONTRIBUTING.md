@@ -158,6 +158,7 @@ The public release repository is `ahillspace/pulse-metric-studio`.
    `--repo` is required and names the repository the release is published to.
    Staging reads the root package version, copies matching installers, rewrites the install scripts to default to that repository, and writes `checksums.txt`.
    It also discovers matching disk images and Windows setup installers under `native-artifacts/`.
+   Every explicit installer path must name an existing file that matches the release version and expected installer naming rules.
    External installers need their matching sanitized `release-evidence.json` beside the file or in the parent build directory.
    Preserve this sidecar when transferring installers between build machines.
    Staging verifies source identity and artifact hashes, rejects conflicting sources or duplicate filenames, and promotes all output together.
