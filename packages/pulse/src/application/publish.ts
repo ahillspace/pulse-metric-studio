@@ -112,6 +112,7 @@ function followFailureStatus(error: unknown): 'not_attempted' | 'failed' | 'unkn
 
 function deletionErrorStatus(error: unknown, previouslyUnknown: boolean): 'deleted' | 'failed' | 'unknown' {
   if (!(error instanceof TableauError)) return 'unknown';
+  if (error.sent === false) return previouslyUnknown ? 'unknown' : 'failed';
   if (error.status === 404) return 'deleted';
   // A rejected retry cannot establish whether an earlier deletion took effect.
   return !previouslyUnknown && [400, 401, 403, 422].includes(error.status) ? 'failed' : 'unknown';

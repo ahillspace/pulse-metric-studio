@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import Fastify from 'fastify';
-import { captureTableauUserAccess, clearSession, closeDb, config, getDb, registerTableauRoutes, setSession, type TableauSession } from '@pulse-metric-studio/core';
+import { captureTableauUserAccess, clearSession, closeDb, config, getDb, getJson, registerTableauRoutes, setSession, type TableauSession } from '@pulse-metric-studio/core';
 import { defaultPulseMetric, emptyPulseDocument, type DatasourceCatalog } from '@pulse-metric-studio/shared';
 import { addUserToGroup, ensureGroup } from '../pulse/groups.js';
 import { registerPulseRoutes } from '../pulse/routes.js';
@@ -337,6 +337,42 @@ for (const [step, status, outcome] of [
       assert.deepEqual(undo.json().follow, follow);
       const clear = await run.app.inject({ method: 'DELETE', url });
       assert.equal(clear.statusCode, outcome === 'unknown' ? 409 : 200, clear.body);
+    } finally { await run.app.close(); }
+  });
+}
+
+for (const previouslyUnknown of [false, true]) {
+  test(`locally refused definition and group deletions ${previouslyUnknown ? 'preserve earlier uncertainty' : 'allow receipt clearing'}`, async () => {
+    const owner = { ...session, userId: `deletion-throttle-${previouslyUnknown}` };
+    setSession(owner, { connectionId: 'connection', patSecret: '' });
+    const run = await fixture('group', 'allowed', owner);
+    try {
+      const published = await run.publish();
+      assert.equal(published.statusCode, 200, published.body);
+      const url = `/api/pulse/receipts/${published.json().id}`;
+      let deletes = 0;
+      globalThis.fetch = async (_input, init) => {
+        if (init?.method === 'GET') return limited();
+        deletes++;
+        return new Response(null, { status: 503 });
+      };
+      const deleteBoth = async () => {
+        const undo = await run.app.inject({ method: 'POST', url: `${url}/undo` });
+        assert.equal(undo.statusCode, 200, undo.body);
+        const group = await run.app.inject({ method: 'POST', url: `${url}/delete-group`, payload: { groupId: 'group' } });
+        assert.equal(group.statusCode, 200, group.body);
+      };
+      if (previouslyUnknown) await deleteBoth();
+      await assert.rejects(getJson(owner, '/api/-/pulse/definitions'), { status: 429, sent: true });
+      await deleteBoth();
+      assert.equal(deletes, previouslyUnknown ? 2 : 0);
+      const { items, follow } = (await run.app.inject(url)).json();
+      assert.equal(items[0].undoDiagnostic.status, 429);
+      assert.match(follow.group.deletion.message, /HTTP 429/);
+      const expected = previouslyUnknown ? 'unknown' : 'failed';
+      assert.deepEqual([items[0].undoStatus, follow.group.deletion.status], [expected, expected]);
+      const clear = await run.app.inject({ method: 'DELETE', url });
+      assert.equal(clear.statusCode, previouslyUnknown ? 409 : 200, clear.body);
     } finally { await run.app.close(); }
   });
 }
