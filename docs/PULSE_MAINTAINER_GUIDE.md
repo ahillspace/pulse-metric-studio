@@ -155,6 +155,8 @@ Startup and disconnected status retries can restore a saved profile.
 Saved connection actions wait for those requests to finish or fail.
 Checks of existing sessions and permissions never sign in with saved credentials.
 Deleting another saved connection checks the active session without signing back in to a disconnected site.
+Confirmed removal clears the matching session before the saved list and status refresh.
+If either refresh fails, the deletion still stands.
 Activation and disconnection use connection identity and session generation to protect a newer activation from an older request.
 Requests capture their authenticated owner before dispatch; late authentication errors and terminated receipts cannot expire a replacement session.
 Metric Manager can show a terminated operation's results on its original draft while disconnected.
@@ -185,6 +187,8 @@ Unknown proposal references produce explicit warnings instead of silently disapp
 Caches are partitioned by connection context; a failed or partial provider read cannot establish that Tableau contains no matching content.
 Catalog cache hits preserve the original VDS or Metadata API source; internal timestamps determine freshness separately.
 Primary Metadata API discovery requires a complete field connection, consistent counts, and progressing pagination.
+Required discovery preserves Tableau's cooldown response and retry timing.
+Optional caption enrichment can still proceed without the extra labels.
 GraphQL errors and incomplete primary responses fail discovery and do not enter the complete-catalog cache.
 Caption enrichment remains optional.
 Only dependencies outside LOD expressions propagate outer aggregation requirements; references inside LOD expressions still participate in exclusion checks.
@@ -337,6 +341,8 @@ Undo compensates confirmed definition creations and rechecks connection ownershi
 It is a destructive action against those definitions, including their Tableau dependents; review the displayed scope before using it.
 Group deletion is a separate receipt-owned operation for groups confirmed created by that publication.
 For both definition undo and group deletion, a rejected retry leaves an earlier unknown outcome unresolved until removal or absence is confirmed.
+A first deletion refused locally before dispatch is recorded as failed.
+An uncertain definition creation invalidates cached inventory so the next ordinary reload can check Tableau.
 Author and Activity read the same updated receipt outcomes.
 Activity places actions for the selected publication above its history and details, retaining the receipt's original connection and eligibility guards.
 Confirmation dialogs mount outside the sticky action toolbar's stacking context but remain inside the shell's disabled boundary for shutdown and backend unavailability.
@@ -594,6 +600,8 @@ Model catalogs are optional provider capabilities.
 Codex and Claude Code accept explicit model identifiers; OpenCode discovers its configured catalog.
 Settings can discover models for the saved OpenCode launcher on opening.
 After editing its command, choose Reload models to run discovery with the new command.
+Concurrent OpenCode executable checks share one lookup.
+Later checks resolve the launcher again to pick up installation changes.
 Provider selection checks local launcher and model configuration without duplicating the capability subprocess.
 Each completion resolves current launch settings and owns its capability preflight.
 Explicit setup and health checks still inspect capabilities.
