@@ -18,7 +18,7 @@ const processProfile: StoredLlmProfile = {
   secret: null, credentialCommand: null, credentialCommandHint: null, headers: {}, region: '', awsProfile: '', source: 'saved',
 };
 
-test('OpenCode discovery retries an executable that was installed after a failed lookup', async () => {
+test('OpenCode discovery detects launcher installation and removal across provider instances', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-opencode-install-'));
   const executable = path.join(directory, process.platform === 'win32' ? 'opencode.exe' : 'opencode');
   const originalAccess = fs.promises.access;
@@ -32,6 +32,10 @@ test('OpenCode discovery retries an executable that was installed after a failed
     assert.equal((await new OpencodeCliProvider(profile).getHealth()).installed, false);
     fs.writeFileSync(executable, '', { mode: 0o755 });
     assert.equal((await new OpencodeCliProvider(profile).getHealth()).installed, true);
+    fs.unlinkSync(executable);
+    const setup = await new OpencodeCliProvider(profile).getSetupHealth();
+    assert.equal(setup.installed, false);
+    assert.equal(setup.reasonCode, 'not_installed');
   } finally {
     fs.promises.access = originalAccess;
     fs.rmSync(directory, { recursive: true, force: true });

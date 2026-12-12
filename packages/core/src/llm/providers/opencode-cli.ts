@@ -21,8 +21,8 @@ export interface OpencodeRuntime {
 }
 const MAX_OPENCODE_MODEL_OUTPUT_BYTES = 1_000_000;
 const OPENCODE_MODEL_LIST_TIMEOUT_MS = 15_000;
-const resolvedBins = new Map<string, Promise<ResolveResult | null>>();
 type ResolveResult = OpencodeExecutable;
+const pendingLookups = new Map<string, Promise<ResolveResult | null>>();
 
 function envProfile(): StoredLlmProfile {
   return {
@@ -148,19 +148,13 @@ export class OpencodeCliProvider {
   }
 }
 
-async function resolveBin(command: string): Promise<ResolveResult | null> {
-  let pending = resolvedBins.get(command);
+function resolveBin(command: string): Promise<ResolveResult | null> {
+  let pending = pendingLookups.get(command);
   if (!pending) {
-    pending = findBin(command);
-    resolvedBins.set(command, pending);
+    pending = findBin(command).finally(() => pendingLookups.delete(command));
+    pendingLookups.set(command, pending);
   }
-  let resolved: ResolveResult | null = null;
-  try {
-    resolved = await pending;
-    return resolved;
-  } finally {
-    if (!resolved && resolvedBins.get(command) === pending) resolvedBins.delete(command);
-  }
+  return pending;
 }
 
 async function findBin(command: string): Promise<ResolveResult | null> {
