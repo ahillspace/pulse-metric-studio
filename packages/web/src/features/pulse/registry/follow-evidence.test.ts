@@ -357,3 +357,34 @@ test("only an explicit follower refresh asks the backend to reacquire retained c
   await store.getState().refreshFollowState(["metric"]);
   assert.deepEqual(detailRequests.map(request => [request.refresh, request.continueCoverage]), [[false, false], [false, true], [true, false]]);
 });
+
+test("a retry belongs to the current session's exact receipt and cannot replay a superseded batch", async () => {
+  const operations = (["USER", "GROUP"] as const).map(kind => ({ metricId: "metric", target: { kind, id: "same" } }));
+  const sent: string[][] = [];
+  const store = fixture({
+    follow: async (_context, batch) => {
+      sent.push(batch.map(operation => operation.target.kind));
+      return {
+        results: batch.map(({ metricId, target }) => ({
+          metricId, targetId: target.id, targetKind: target.kind,
+          ...(target.kind === "GROUP" ? { status: "unknown" as const, ok: false, sent: true }
+            : sent.length < 3 ? { status: "not_attempted" as const, ok: false, sent: false }
+            : { status: "followed" as const, ok: true, sent: true }),
+        })),
+      };
+    },
+  });
+  const context = draft().context;
+  store.getState().setContext(context, "A", session);
+  await store.getState().follow("follow", operations, [], []);
+  const original = store.getState().results!;
+  store.getState().setContext(context, "A", { ...session, sessionGeneration: 2 });
+  await assert.rejects(store.getState().follow("follow", { retry: original }, [], []), /no longer current/);
+  assert.equal(store.getState().results, null);
+  store.getState().setContext(context, "A", session);
+  await store.getState().follow("follow", { retry: original }, [], []);
+  await assert.rejects(store.getState().follow("follow", { retry: original }, [], []), /no longer current/);
+  await store.getState().follow("follow", { retry: store.getState().results! }, [], []);
+  assert.deepEqual(sent, [["USER", "GROUP"], ["USER"], ["USER"]]);
+  assert.deepEqual(store.getState().results!.items.map(item => item.status), ["created", "unknown"]);
+});

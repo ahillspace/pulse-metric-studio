@@ -152,18 +152,26 @@ export function reconcileFollowTargetResults(
     targetLabels: ReadonlyMap<string, string>;
   },
   missingDetail = "The server returned no result for this metric and target.",
-): { items: RegistryActionItem[]; retryOperations: FollowTargetOperation[] } {
+): {
+  items: RegistryActionItem[];
+  retryOperations: FollowTargetOperation[];
+  unsent: FollowTargetOperation[];
+} {
   const returned = new Map(
     results.map((result) => [followTargetResultKey(result), result]),
   );
   const retryOperations: FollowTargetOperation[] = [];
+  const unsent: FollowTargetOperation[] = [];
   const items = operations.map((operation) => {
     const result = returned.get(followTargetOperationKey(operation));
     const status = registryStatus(kind, result);
-    if (status === "failed" || status === "not_attempted")
+    if ((status === "failed" || status === "not_attempted") && result?.sent !== true) {
       retryOperations.push(operation);
+      // Only explicit evidence of non-dispatch permits a one-click retry.
+      if (status === "not_attempted" || result?.sent === false) unsent.push(operation);
+    }
     return {
-      key: `${kind}:${operation.metricId}:${operation.target.kind}:${operation.target.id}`,
+      key: `${kind}:${followTargetOperationKey(operation)}`,
       metricId: operation.metricId,
       metricLabel:
         labels.metricLabels.get(operation.metricId) ?? operation.metricId,
@@ -181,7 +189,20 @@ export function reconcileFollowTargetResults(
           : {}),
     } satisfies RegistryActionItem;
   });
-  return { items, retryOperations };
+  return { items, retryOperations, unsent };
+}
+
+export function mergeFollowTargetResults(
+  previous: RegistryActionItem[],
+  retried: RegistryActionItem[],
+): RegistryActionItem[] {
+  const updates = new Map(retried.map(item => [item.key, item]));
+  return previous.map(item => {
+    const update = updates.get(item.key);
+    return update
+      ? { ...update, metricLabel: item.metricLabel, targetLabel: item.targetLabel }
+      : item;
+  });
 }
 
 /**

@@ -20,6 +20,7 @@ import { mergeFollowStates, replaceFollowDetails, replaceFollowMetrics, selectFo
 import { applyInventoryPatch } from "./inventory-patch";
 import type { FollowState } from "./view-types";
 import {
+  mergeFollowTargetResults,
   reconcileFollowTargetResults,
   type FollowTargetChoice,
   targetLabelKey,
@@ -27,7 +28,10 @@ import {
 import { errorMessage } from "../shell/notifications";
 import { sessionOwnerKey, type SessionOwner } from "../shell/session-events";
 
-type RegistryReceipt = RegistryActionResults & { terminated?: boolean };
+type RegistryReceipt = RegistryActionResults & {
+  terminated?: boolean;
+  unsent?: PulseFollowOperation[];
+};
 
 interface RegistryState {
   context: PulseDraftContext | null;
@@ -43,7 +47,7 @@ interface RegistryState {
   followLoading: boolean;
   error: string | null;
   busy: "fork" | "delete" | "follow" | "unfollow" | null;
-  results: RegistryActionResults | null;
+  results: RegistryReceipt | null;
   outcomes: Record<string, RegistryReceipt>;
   disconnectedOwner: SessionOwner | null;
   createdMetricIds: string[];
@@ -84,7 +88,7 @@ interface RegistryState {
   dismissResults: (context?: PulseDraftContext) => void;
   follow: (
     kind: "follow" | "unfollow",
-    operations: PulseFollowOperation[],
+    request: PulseFollowOperation[] | { retry: RegistryReceipt },
     metrics: Array<{ id: string; label: string }>,
     targets: FollowTargetChoice[],
   ) => Promise<PulseFollowOperation[]>;
@@ -976,8 +980,17 @@ export function createRegistryController(
         delete outcomes[context && disconnectedOwner ? key(context, disconnectedOwner) : activeKey()];
         set({ results: null, outcomes });
       },
-      async follow(kind, operations, metrics, targets) {
+      async follow(kind, request, metrics, targets) {
         const scope = capture();
+        let operations: PulseFollowOperation[];
+        let previous: RegistryReceipt | undefined;
+        if (Array.isArray(request)) operations = request;
+        else {
+          previous = request.retry;
+          if (previous !== get().results || previous.kind !== kind || !previous.unsent?.length)
+            throw new Error("This subscription receipt is no longer current. Review the latest results.");
+          operations = previous.unsent;
+        }
         if (!scope.context || get().busy || !get().mutationAvailable || get().cooldown) return operations;
         set({ busy: kind });
         const job = beginJob(scope, operations.length);
@@ -1073,7 +1086,8 @@ export function createRegistryController(
           terminated,
           title: kind === "follow" ? "Follow results" : "Unfollow results",
           finishedAt: Date.now(),
-          items: reconciled.items,
+          items: previous ? mergeFollowTargetResults(previous.items, reconciled.items) : reconciled.items,
+          unsent: reconciled.unsent,
         });
         if (sentCount > 0 && !terminated) {
           const ids = [...new Set(results.filter(result => result.sent !== false && result.status !== "not_attempted").map(result => result.metricId))];

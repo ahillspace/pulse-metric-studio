@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { PulseFollowOperation as FollowTargetOperation } from "@pulse-metric-studio/shared";
-import { useRegistry } from "../registry/controller";
+import { registryScopeKey, useRegistry } from "../registry/controller";
 import {
   buildFollowTargetOperations,
   existingFollowTargets,
@@ -63,16 +62,18 @@ export function FollowTargetModal({
   const [actionError, setActionError] = useState<string | null>(null);
   const [addingExisting, setAddingExisting] = useState(false);
   const [existingNotice, setExistingNotice] = useState<string | null>(null);
-  const [retry, setRetry] = useState<{
-    kind: "follow" | "unfollow";
-    operations: FollowTargetOperation[];
-  } | null>(null);
+  const retry = results?.unsent?.length && (results.kind === "follow" || results.kind === "unfollow")
+    ? { kind: results.kind, count: results.unsent.length, receipt: results }
+    : null;
   const optionRefs = useRef<Array<HTMLDivElement | null>>([]);
   const requestSeq = useRef(0);
   const existingRequest = useRef(0);
   const metricScope = JSON.stringify(metrics.map((metric) => metric.id));
-  const context = useRegistry((state) => state.context);
-  const contextScope = JSON.stringify(context);
+  const contextScope = useRegistry((state) => registryScopeKey(state.context, state.owner));
+  const currentScope = () => {
+    const state = useRegistry.getState();
+    return contextScope === registryScopeKey(state.context, state.owner);
+  };
 
   useEffect(() => {
     existingRequest.current += 1;
@@ -122,9 +123,7 @@ export function FollowTargetModal({
   const addExisting = async () => {
     if (busy || addingExisting || loading || metrics.length === 0) return;
     const seq = ++existingRequest.current;
-    const scope = JSON.stringify(useRegistry.getState().context);
-    const isCurrent = () => seq === existingRequest.current &&
-      scope === JSON.stringify(useRegistry.getState().context);
+    const isCurrent = () => seq === existingRequest.current && currentScope();
     setAddingExisting(true);
     setExistingNotice(null);
     try {
@@ -203,35 +202,58 @@ export function FollowTargetModal({
     optionRefs.current[bounded]?.scrollIntoView({ block: "nearest" });
   };
 
-  const run = async (
-    kind: "follow" | "unfollow",
-    retryOperations?: FollowTargetOperation[],
-  ) => {
-    if (!metrics.length || (!retryOperations && !selected.length) || busy || addingExisting || cooldown)
+  const run = async (kind: "follow" | "unfollow") => {
+    const registry = useRegistry.getState();
+    if (!currentScope() || !metrics.length || (!retry && !selected.length) || busy || registry.busy || addingExisting || cooldown)
       return;
-    const scope = JSON.stringify(useRegistry.getState().context);
     setBusy(kind);
     setActionError(null);
-    const operations =
-      retryOperations ?? buildFollowTargetOperations(metrics, selected);
     try {
-      const remaining = await useRegistry
-        .getState()
-        .follow(kind, operations, metrics, selected);
-      if (scope !== JSON.stringify(useRegistry.getState().context)) return;
-      if (remaining.length) setRetry({ kind, operations: remaining });
-      else {
-        setRetry(null);
-        onClose();
-      }
+      const request = retry ? { retry: retry.receipt } : buildFollowTargetOperations(metrics, selected);
+      await registry.follow(kind, request, metrics, selected);
+      const receipt = useRegistry.getState().results;
+      if (currentScope() && receipt && !receipt.unsent?.length) onClose();
     } catch (error) {
-      if (scope === JSON.stringify(useRegistry.getState().context))
-        setActionError(error instanceof Error ? error.message : String(error));
+      if (currentScope()) setActionError(error instanceof Error ? error.message : String(error));
     } finally {
-      if (scope === JSON.stringify(useRegistry.getState().context))
-        setBusy(null);
+      if (currentScope()) setBusy(null);
     }
   };
+
+  const progress = busy && job?.throttled
+    ? <JobProgress job={job} onCancel={() => void cancelJob()} />
+    : <CooldownBanner cooldown={cooldown} />;
+  const failure = actionError && (
+    <div className="dimension-fork-error" role="alert">
+      Follow operation failed: {actionError}
+    </div>
+  );
+  if (retry) return (
+    <Modal
+      title={retry.receipt.title}
+      onClose={busy ? undefined : onClose}
+      actions={<>
+        <button className="btn" type="button" disabled={Boolean(busy)} onClick={onClose}>Close</button>
+        <button className="btn primary" type="button" disabled={Boolean(busy) || Boolean(cooldown)}
+          onClick={() => void run(retry.kind)}>
+          <BusyLabel busy={Boolean(busy)} idle={`Retry ${retry.count} unsent`} active="Retrying..." />
+        </button>
+      </>}
+    >
+      {progress}
+      <p className="warning-banner" role="status">Retry sends only the subscriptions that were not sent.</p>
+      <ul className="result-list" aria-label="Subscription results">
+        {retry.receipt.items.map(item => (
+          <li key={item.key}>
+            <strong>{item.metricLabel}</strong> - {item.targetLabel}:{" "}
+            {registryActionLabel(retry.kind, item)}
+            {item.detail ? ` - ${item.detail}` : ""}
+          </li>
+        ))}
+      </ul>
+      {failure}
+    </Modal>
+  );
 
   const listboxId = "pulse-follow-target-options";
   const activeOptionId = filteredTargets[activeIndex]
@@ -260,16 +282,6 @@ export function FollowTargetModal({
           >
             <BusyLabel busy={busy === "unfollow"} idle="Unfollow" active="Unfollowing..." />
           </button>
-          {retry && (
-            <button
-              className="btn"
-              type="button"
-              disabled={Boolean(busy) || Boolean(cooldown) || addingExisting}
-              onClick={() => void run(retry.kind, retry.operations)}
-            >
-              <BusyLabel busy={busy === retry.kind} idle={`Retry ${retry.operations.length} failed`} active="Retrying..." />
-            </button>
-          )}
           <button
             className="btn primary"
             type="button"
@@ -281,23 +293,7 @@ export function FollowTargetModal({
         </>
       }
     >
-      {busy && job?.throttled ? <JobProgress job={job} onCancel={() => void cancelJob()} /> : <CooldownBanner cooldown={cooldown} />}
-      {retry &&
-        results &&
-        (results.kind === "follow" || results.kind === "unfollow") && (
-          <section aria-label="Subscription results">
-            <h3>Subscription results</h3>
-            <ul className="result-list">
-              {results.items.map((item) => (
-                <li key={item.key}>
-                  <strong>{item.metricLabel}</strong> - {item.targetLabel}:{" "}
-                  {registryActionLabel(results.kind, item)}
-                  {item.detail ? ` - ${item.detail}` : ""}
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
+      {progress}
       <div className="pulse-follow-search-row">
         <label htmlFor="pulse-follow-search">Search users or groups</label>
         <div className="pulse-follow-search-control">
@@ -440,18 +436,7 @@ export function FollowTargetModal({
           Follow target inventory is partial or unavailable: {error}
         </div>
       )}
-      {retry && (
-        <div className="warning-banner" role="status">
-          {retry.operations.length} metric-target operation
-          {retry.operations.length === 1 ? "" : "s"} failed. Retry runs only
-          those exact pairs.
-        </div>
-      )}
-      {actionError && (
-        <div className="dimension-fork-error" role="alert">
-          Follow operation failed: {actionError}
-        </div>
-      )}
+      {failure}
     </Modal>
   );
 }
