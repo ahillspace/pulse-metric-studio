@@ -477,11 +477,16 @@ export function FollowersList({ definition }: { definition: DefinitionNode }) {
   );
 }
 
+// The row and review collapse whitespace. Preserve the source text in the labels themselves.
+function metricLabelKey(text: string): string {
+  return text.replace(/[ \t\r\n]+/g, " ").trim();
+}
+
 // Index the whole inventory so even a single selected or visible sibling stays identifiable.
 export function siblingMetricLabels(metrics: PulseRegistryMetric[]) {
   const byName = new Map<string, PulseRegistryMetric[]>();
   for (const metric of metrics) {
-    const key = JSON.stringify([metric.definitionId, metric.name]);
+    const key = JSON.stringify([metric.definitionId, metricLabelKey(metric.name)]);
     const siblings = byName.get(key);
     if (siblings) siblings.push(metric);
     else byName.set(key, [metric]);
@@ -495,12 +500,13 @@ export function siblingMetricLabels(metrics: PulseRegistryMetric[]) {
       const row = [metric.name, scope].filter(Boolean).join(" - ");
       const review = [metric.name, metric.timeframeLabel, scope].filter(Boolean).join(" - ");
       labels.set(metric.metricId, { row, review });
-      counts.set(review, (counts.get(review) ?? 0) + 1);
+      const key = metricLabelKey(review);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     // A shortened filter list or an unsupported filter can still leave a tie.
     for (const { metricId } of siblings) {
       const label = labels.get(metricId)!;
-      if (counts.get(label.review)! > 1) {
+      if (counts.get(metricLabelKey(label.review))! > 1) {
         label.row += ` - ID ${metricId}`;
         label.review += ` - ID ${metricId}`;
       }

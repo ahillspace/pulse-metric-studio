@@ -188,6 +188,24 @@ test("named definition children retain exact identities when their filter summar
   assert.doesNotMatch(html, /West|\[object Object\]/);
 });
 
+test("review identifies a single sibling when its city displays like another city", (t) => {
+  const render = reviewFixture(t);
+  const definition = useRegistry.getState().inventory!.definitions[0];
+  for (const [index, metric] of definition.metrics.entries()) {
+    metric.name = "Revenue";
+    metric.filters = [{ field: "City", operator: "OPERATOR_EQUAL",
+      categorical_values: [{ string_value: index ? "New  York" : "New York" }] }];
+  }
+  const id = definition.metrics[1].metricId;
+  const html = render([{
+    kind: "metric", id, name: "Revenue", definitionId: definition.definitionId,
+    inventoryComplete: true, affectedMetricIds: [id],
+  }]);
+  const text = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(text, /Revenue - Month to date - City: New York - ID cached-region/);
+  assert.doesNotMatch(text, /cached-month/);
+});
+
 test("unnamed siblings show their distinct timeframes and keep exact ID disclosures", (t) => {
   const render = reviewFixture(t);
   const definition = useRegistry.getState().inventory!.definitions[0];

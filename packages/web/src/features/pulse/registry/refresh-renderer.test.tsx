@@ -396,6 +396,28 @@ test("Manager distinguishes filtered siblings when selecting and reviewing just 
     "the reviewed metric remains identifiable when its filter summary is no longer available");
 });
 
+test("sibling selection distinguishes values whose spaces collapse in the rendered row", async (t) => {
+  const fixture = await setup(t, "city-variants");
+  const source = inventory();
+  const definition = source.definitions[0];
+  definition.metrics = ["New York", "New  York", "New York", "New Haven"].map((city, index) => ({
+    ...definition.metrics[0], metricId: `city-${index}`, name: index === 2 ? "Total\tSales" : "Total Sales",
+    isScoped: true, scopedState: "filtered",
+    filters: [{ field: "City", operator: "OPERATOR_EQUAL", categorical_values: [{ string_value: city }] }],
+  }));
+  useRegistry.setState({ inventory: source, followState: null, loading: false });
+  const renderer = await fixture.mount();
+  act(() => renderer.root.findByProps({ className: "pulse-expand-button" }).props.onClick());
+  const labels = renderer.root.findAllByProps({ className: "pulse-metric-name" }).map(node => node.children.join(""));
+  assert.deepEqual(labels.map(text => text.replace(/\s+/g, " ")), [
+    "Total Sales - City: New York - ID city-0",
+    "Total Sales - City: New York - ID city-1",
+    "Total Sales - City: New York - ID city-2",
+    "Total Sales - City: New Haven",
+  ]);
+  assert.match(labels[1], /New  York/, "the original member text is preserved");
+});
+
 test("a refresh completing during deletion review cannot relabel the unnamed target", async (t) => {
   const fixture = await setup(t, "unnamed-regional-deletion");
   const source = inventory();
