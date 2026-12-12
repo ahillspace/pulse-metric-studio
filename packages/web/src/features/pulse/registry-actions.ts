@@ -194,12 +194,13 @@ export function registryActionLabel(
 
 /**
  * Overall outcome of a batch of registry actions, for the results modal's
- * colored strip. `pending` items (e.g. a fork awaiting visibility) are not
- * failures, so a batch with no hard failures reads as success.
+ * colored strip. A pending subscription is still awaiting a write result.
+ * A created fork awaiting visibility already has its creation result.
  */
 export function registryActionOutcome(
   items: RegistryActionItem[],
-): "success" | "mixed" | "fail" {
+): "success" | "mixed" | "fail" | "pending" {
+  if (items.some(item => item.status === "pending" && item.targetKind)) return "pending";
   if (items.length === 0) return "success";
   const failed = items.filter((item) =>
     ["failed", "unknown", "not_attempted"].includes(item.status),
@@ -220,6 +221,7 @@ export interface RegistryTargetSummary {
   notFollowed: number;
   failed: number;
   unknown?: number;
+  pending?: number;
   notAttempted?: number;
 }
 
@@ -256,6 +258,7 @@ export function summarizeRegistryTargets(
     else if (item.status === "removed") summary.removed += 1;
     else if (item.status === "not_followed") summary.notFollowed += 1;
     else if (item.status === "failed") summary.failed += 1;
+    else if (item.status === "pending") summary.pending = (summary.pending ?? 0) + 1;
     else if (item.status === "unknown")
       summary.unknown = (summary.unknown ?? 0) + 1;
     else if (item.status === "not_attempted")
@@ -292,22 +295,16 @@ export function registryTargetHeadline(
   const label = summary.targetLabel || "Target";
   const metricWord = (count: number) =>
     `${count} of ${summary.total} metric${summary.total === 1 ? "" : "s"}`;
-  if (kind === "follow") {
-    const now = summary.created + summary.existing;
-    const extra: string[] = [];
-    if (summary.existing > 0)
-      extra.push(`${summary.existing} already followed`);
-    if (summary.failed > 0) extra.push(`${summary.failed} failed`);
-    if (summary.unknown) extra.push(`${summary.unknown} outcomes unknown`);
-    if (summary.notAttempted) extra.push(`${summary.notAttempted} not sent`);
-    return `${label} now follows ${metricWord(now)}${extra.length ? ` (${extra.join(", ")})` : ""}`;
-  }
-  const removed = summary.removed;
   const extra: string[] = [];
-  if (summary.notFollowed > 0)
-    extra.push(`${summary.notFollowed} were not followed`);
+  if (summary.pending) extra.push(`${summary.pending} pending`);
+  if (summary.existing > 0) extra.push(`${summary.existing} already followed`);
+  if (summary.notFollowed > 0) extra.push(`${summary.notFollowed} were not followed`);
   if (summary.failed > 0) extra.push(`${summary.failed} failed`);
   if (summary.unknown) extra.push(`${summary.unknown} outcomes unknown`);
   if (summary.notAttempted) extra.push(`${summary.notAttempted} not sent`);
-  return `${label} unfollowed ${metricWord(removed)}${extra.length ? ` (${extra.join(", ")})` : ""}`;
+  const count = kind === "follow" ? summary.created + summary.existing : summary.removed;
+  const headline = summary.pending
+    ? `${label} - ${metricWord(count)} confirmed`
+    : `${label} ${kind === "follow" ? "now follows" : "unfollowed"} ${metricWord(count)}`;
+  return `${headline}${extra.length ? ` (${extra.join(", ")})` : ""}`;
 }

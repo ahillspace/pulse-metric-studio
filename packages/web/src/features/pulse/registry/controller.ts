@@ -154,6 +154,8 @@ export function createRegistryController(
   type CachedInventory = { inventory: PulseInventoryResponse; followState: FollowState | null; loadedAt: number; operation: InventoryIdentity };
   const cache = new Map<string, CachedInventory>();
   const pending = new Map<string, InventoryRead>();
+  // Dismissing progress hides the dialog. Only a newer receipt supersedes the retry.
+  const pendingRetries = new Map<string, RegistryReceipt>();
   const providerOperations = new Map<string, number>();
   const trailingStatus = new Map<string, ReturnType<typeof setTimeout>>();
   const detailScopes = new Map<string, DetailScope>();
@@ -304,17 +306,15 @@ export function createRegistryController(
       scope: ReturnType<typeof capture>,
       results: RegistryReceipt,
       retrying?: RegistryReceipt,
-    ) =>
-      set((state) => {
-        if (retrying && state.outcomes[scope.key] !== retrying) return state;
-        const visible = retrying
-          ? scope.key === activeKey() && state.results === retrying
-          : current(scope);
-        return {
-          outcomes: { ...state.outcomes, [scope.key]: results },
-          ...(visible ? { results } : {}),
-        };
-      });
+    ) => {
+      if (retrying && pendingRetries.get(scope.key) !== retrying) return;
+      pendingRetries.delete(scope.key);
+      const visible = retrying ? scope.key === activeKey() : current(scope);
+      set((state) => ({
+        outcomes: { ...state.outcomes, [scope.key]: results },
+        ...(visible ? { results } : {}),
+      }));
+    };
     const addMissingEvidence = (state: FollowState | null, metricIds: string[]) => {
       if (!state) state = { userFollowsByMetricId: {}, groupFollowsByMetricId: {}, followerCountsByMetricId: {}, errors: [], availabilityByMetricId: {} };
       const availabilityByMetricId = { ...state.availabilityByMetricId };
@@ -1014,6 +1014,7 @@ export function createRegistryController(
               ? { ...item, status: "pending", detail: undefined }
               : item),
           };
+          pendingRetries.set(scope.key, retrying);
           set({ busy: kind, results: retrying, outcomes: { ...get().outcomes, [scope.key]: retrying } });
         } else set({ busy: kind });
         const job = beginJob(scope, operations.length);

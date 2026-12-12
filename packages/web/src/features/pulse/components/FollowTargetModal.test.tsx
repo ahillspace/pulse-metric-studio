@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import type { PulseFollowOperation } from "@pulse-metric-studio/shared";
 import { registryApi } from "../api/registry";
@@ -83,4 +84,13 @@ for (const kind of ["follow", "unfollow"] as const) test(`${kind} retries only u
   assert.match(rows[1].children.join(""), /outcome unknown.*Check Tableau/);
   assert.match(rows[2].children.join(""), /failed.*Forbidden/);
   assert.ok(rows[3].children.includes(success));
+});
+
+for (const kind of ["follow", "unfollow"] as const) test(`restored ${kind} retry shows pending progress without a success strip`, () => {
+  const html = renderToStaticMarkup(<RegistryResultsModal results={{
+    kind, title: "Subscription results", finishedAt: 1, summary: "Retrying unsent subscriptions.",
+    items: [{ key: "retry", metricId: "sales", metricLabel: "Sales", targetId: "user", targetKind: "USER", targetLabel: "Alice", status: "pending" }],
+  }} onDismiss={() => {}} />);
+  assert.doesNotMatch(html, /outcome-strip-success|>Done<|now follows 0|unfollowed 0/);
+  assert.match(html, /Alice[^<]*1 pending/);
 });

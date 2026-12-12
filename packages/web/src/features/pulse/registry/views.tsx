@@ -330,11 +330,11 @@ export function RegistryResultsModal({
   return (
     <Modal
       title={results.title}
-      outcome={outcome}
+      outcome={outcome === "pending" ? undefined : outcome}
       onClose={onDismiss}
       actions={
         <button className="btn primary" type="button" onClick={onDismiss}>
-          Done
+          {outcome === "pending" ? "Close" : "Done"}
         </button>
       }
     >

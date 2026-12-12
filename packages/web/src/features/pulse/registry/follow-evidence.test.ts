@@ -389,7 +389,7 @@ test("a retry belongs to the current session's exact receipt and cannot replay a
   assert.deepEqual(store.getState().results!.items.map(item => item.status), ["created", "unknown"]);
 });
 
-for (const phase of ["pending", "settled", "superseded"] as const) test(`returning to a datasource cannot replay a ${phase} subscription retry`, async () => {
+for (const phase of ["pending", "settled", "dismissed", "superseded", "superseded and dismissed"] as const) test(`returning to a datasource cannot replay a ${phase} subscription retry`, async () => {
   const response = deferred<Awaited<ReturnType<RegistryApi["follow"]>>>();
   const target = { id: session.userId, kind: "USER" as const };
   const pair = { metricId: "metric", targetId: target.id, targetKind: target.kind };
@@ -412,15 +412,22 @@ for (const phase of ["pending", "settled", "superseded"] as const) test(`returni
     if (phase === "pending") {
       await assert.rejects(store.getState().follow("follow", { retry }, [], []), /no longer current/);
       assert.equal(store.getState().results?.unsent?.length ?? 0, 0);
-    } else if (phase === "superseded") {
+    } else if (phase === "dismissed" || phase === "superseded" || phase === "superseded and dismissed") {
       store.getState().dismissResults();
-      await store.getState().follow("unfollow", [{ metricId: pair.metricId, target }], [], []);
+      assert.equal(store.getState().results, null);
+      store.getState().setContext(draft("b").context, "B", session);
+      store.getState().setContext(context, "A", session);
+      assert.equal(store.getState().results, null, "dismissed progress stays hidden");
+      if (phase !== "dismissed") {
+        await store.getState().follow("unfollow", [{ metricId: pair.metricId, target }], [], []);
+        if (phase === "superseded and dismissed") store.getState().dismissResults();
+      }
     }
   } finally {
     response.resolve({ results: [{ ...pair, status: "unknown", ok: false, sent: true }] });
     await running;
   }
-  const expected = phase === "superseded" ? "removed" : "unknown";
+  const expected = phase === "superseded" ? "removed" : phase === "superseded and dismissed" ? undefined : "unknown";
   assert.equal(store.getState().results?.items[0].status, expected);
   await assert.rejects(store.getState().follow("follow", { retry }, [], []), /no longer current/);
   store.getState().setContext(draft("b").context, "B", session);
