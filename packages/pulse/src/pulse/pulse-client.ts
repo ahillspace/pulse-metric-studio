@@ -198,9 +198,11 @@ export async function resolveDefaultMetricId(
           && (metrics.length === 1 || isMonthToDate(metric.specification)));
       const id = candidate?.id ?? candidate?.metadata?.id ?? null;
       if (candidate && id) {
-        const metric = candidate.specification == null ? await getPulseMetric(session, id) : candidate;
-        if (metric.is_default === false) continue;
-        if (!isMonthToDate(metric.specification)) {
+        const detail = candidate.is_default === undefined || candidate.specification == null
+          ? await getPulseMetric(session, id)
+          : undefined;
+        if (detail?.is_default === false) continue;
+        if (!isMonthToDate(detail?.specification ?? candidate.specification)) {
           throw new UnexpectedDefaultMetricError(
             'Tableau created the definition, but its initial metric is not month-to-date. Open it in Pulse to review its timeframe.',
           );

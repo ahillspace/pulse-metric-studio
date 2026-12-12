@@ -51,6 +51,20 @@ test('an identifier-only candidate stays pending when its details identify a var
   assert.equal(await resolveDefaultMetricId(session, 'definition', 1), null);
 });
 
+test('a month-to-date candidate without a default flag stays pending when its details identify a variant', async () => {
+  globalThis.fetch = async input => Response.json(String(input).endsWith('/metrics/variant')
+    ? { metric: { id: 'variant', is_default: false, specification: monthToDate } }
+    : { metrics: [{ id: 'variant', specification: monthToDate }] });
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 1), null);
+});
+
+test('a month-to-date candidate remains usable when both metric reads omit the default flag', async () => {
+  globalThis.fetch = async input => Response.json(String(input).endsWith('/metrics/unflagged')
+    ? { metric: { id: 'unflagged' } }
+    : { metrics: [{ id: 'unflagged', specification: monthToDate }] });
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 1), 'unflagged');
+});
+
 test('unexpected provider timeframe is reported without creating another metric', async () => {
   globalThis.fetch = async (_input, init) => {
     assert.notEqual(init?.method, 'POST');
