@@ -187,7 +187,7 @@ export async function resolveDefaultMetricId(
   attempts = 6,
 ): Promise<string | null> {
   let lastFailure: unknown;
-  const inspected = new Map<string, DefaultMetricEvidence>();
+  const inspected = new Map<string, DefaultMetricScanState>();
   const siteId = session.siteId;
   for (let i = 0; i < attempts; i++) {
     if (i > 0) await sleep(1200 * i);
@@ -210,7 +210,7 @@ export async function resolveDefaultMetricId(
 
 // Bound detail requests even when a large inventory omits every default flag.
 const DEFAULT_METRIC_DETAILS_PER_POLL = 5;
-type DefaultMetricEvidence = 'variant' | 'unflagged' | 'incomplete';
+type DefaultMetricScanState = 'pending' | 'checked' | 'variant';
 
 function assertPublicationMetric(metric: PulseExactMetric, id: string, definitionId: string, siteId: string): void {
   const matches = (expected: string, ...ids: unknown[]) => ids.every(value => value === undefined || value === expected);
@@ -228,17 +228,18 @@ async function findDefaultMetric(
   metrics: PulseExactMetric[],
   definitionId: string,
   siteId: string,
-  inspected: Map<string, DefaultMetricEvidence>,
+  inspected: Map<string, DefaultMetricScanState>,
 ): Promise<string | null> {
-  // Later summaries can omit flags that Tableau already supplied.
+  // Track all IDs before any detail read can interrupt this poll.
   for (const metric of metrics) {
-    if (metric.is_default === false) inspected.set(stringValue(metric.id ?? metric.metadata?.id), 'variant');
+    const id = stringValue(metric.id ?? metric.metadata?.id);
+    if (metric.is_default === false) inspected.set(id, 'variant');
+    else if (!inspected.has(id)) inspected.set(id, 'pending');
   }
   const defaults = metrics.filter(metric => metric.is_default === true);
   if (defaults.length > 1) return null;
   const explicit = defaults.length === 1;
   const candidates = explicit ? defaults : metrics.filter(metric => metric.is_default === undefined);
-  const unresolved: string[] = [];
   let reads = 0;
   for (const candidate of candidates) {
     const id = stringValue(candidate.id ?? candidate.metadata?.id);
@@ -249,12 +250,7 @@ async function findDefaultMetric(
       continue;
     }
 
-    // Retain evidence across a bounded scan, without letting it override new explicit flags.
-    const previous = inspected.get(id);
-    if (!explicit && previous) {
-      if (previous !== 'variant') unresolved.push(id);
-      continue;
-    }
+    if (!explicit && inspected.get(id) !== 'pending') continue;
     let detail: PulseExactMetric | undefined;
     if (!explicit || timeframe === 'incomplete') {
       if (reads >= DEFAULT_METRIC_DETAILS_PER_POLL) return null;
@@ -270,8 +266,7 @@ async function findDefaultMetric(
     const confirmed = candidate.is_default === true || detail?.is_default === true;
     if (timeframe === 'incomplete') {
       if (confirmed) throw new PulseContractError('Tableau did not provide the default metric timeframe.');
-      inspected.set(id, 'incomplete');
-      unresolved.push(id);
+      inspected.set(id, 'checked');
       continue;
     }
     if (timeframe === 'other') {
@@ -283,15 +278,13 @@ async function findDefaultMetric(
         'Tableau created the definition, but its initial metric is not month-to-date. Open it in Pulse to review its timeframe.',
       );
     }
-    if (confirmed) return id;
-    inspected.set(id, 'unflagged');
-    unresolved.push(id);
+    // A missing flag is usable only with fresh details for the sole ID seen throughout.
+    if (confirmed || inspected.size === 1) return id;
+    inspected.set(id, 'checked');
   }
-  // Only a sole, verified month-to-date candidate can use the missing-flag fallback.
-  const [only] = unresolved;
-  const fallback = unresolved.length === 1 && only && inspected.get(only) === 'unflagged' ? only : null;
-  for (const id of unresolved) inspected.delete(id);
-  return fallback;
+  // Keep scan progress across the read limit, then refresh unresolved candidates.
+  for (const [id, state] of inspected) if (state === 'checked') inspected.set(id, 'pending');
+  return null;
 }
 
 class UnexpectedDefaultMetricError extends Error {}

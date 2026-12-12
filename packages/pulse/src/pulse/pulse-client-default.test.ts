@@ -298,6 +298,36 @@ test('a confirmed default without a timeframe cannot be replaced by an unflagged
   assert.equal(polls, 1);
 });
 
+test('a missing detail for an explicit default does not authorize following a different unflagged metric', async () => {
+  let polls = 0;
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/metrics')) return Response.json({ metrics: ++polls === 1
+      ? [{ id: 'A', is_default: true }]
+      : [{ id: 'B', specification: monthToDate }] });
+    if (path.endsWith('/A')) return Response.json({ error: 'Not visible yet' }, { status: 404 });
+    return Response.json({ metric: { id: 'B' } });
+  };
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 2), null);
+  assert.equal(polls, 2);
+});
+
+test('a later partial yearly summary cannot reuse an earlier unflagged month-to-date result', async () => {
+  let polls = 0;
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/metrics')) {
+      const specification = ++polls === 1 ? monthToDate : { measurement_period: { granularity: 'GRANULARITY_BY_YEAR' } };
+      return Response.json({ metrics: [{ id: 'A', specification }, { id: 'B' }] });
+    }
+    if (path.endsWith('/A')) return Response.json({ metric: { id: 'A' } });
+    return polls === 1 ? Response.json({ error: 'Not visible yet' }, { status: 404 })
+      : Response.json({ metric: { id: 'B', is_default: false } });
+  };
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 2), null);
+  assert.equal(polls, 2);
+});
+
 test('unexpected provider timeframe is reported without creating another metric', async () => {
   globalThis.fetch = async (_input, init) => {
     assert.notEqual(init?.method, 'POST');
