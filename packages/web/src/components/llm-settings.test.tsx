@@ -143,3 +143,35 @@ test('reopening settings keeps an edited OpenCode command idle until Reload mode
   await act(async () => { root.findByProps({ className: 'linkish llm-settings-button' }).props.onClick(); });
   assert.deepEqual(commands, ['opencode', draft, 'opencode'], 'a label edit does not block discovery with the saved launcher');
 });
+
+test('a protocol round trip after an authentication change clears hidden settings when a key replaces the command', async t => {
+  const writes: Record<string, unknown>[] = [];
+  const root = await openSettings(t, (url, init) => {
+    if (init.method === 'PUT') writes.push(JSON.parse(String(init.body)));
+    return Response.json(url === '/api/llm/profiles' ? { profiles: [gateway] } : gateway);
+  });
+  const select = (from: string, value: string) => act(() => {
+    root.findAllByType('select').find(control => control.props.value === from)!.props.onChange({ target: { value } });
+  });
+  select('bearer', 'x-api-key');
+  select('openai-chat', 'anthropic-messages');
+  select('anthropic-messages', 'openai-chat');
+  const html = renderToStaticMarkup(<ProfileEditor {...root.findByType(ProfileEditor).props as Parameters<typeof ProfileEditor>[0]} />);
+  assert.doesNotMatch(html, /blank to keep|using the credential command|\[configured\]/);
+  act(() => root.findByProps({ type: 'password' }).props.onChange({ target: { value: 'replacement' } }));
+  await act(async () => { root.findAllByType('button').find(button => button.children.includes('Save profile'))!.props.onClick(); });
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].protocol, 'openai-chat');
+  assert.equal(writes[0].authMode, 'bearer');
+  assert.equal(writes[0].secret, 'replacement');
+  assert.equal(writes[0].clearSecret, false);
+  assert.equal(writes[0].clearCredentialCommand, true);
+  assert.equal(writes[0].clearHeaders, true);
+  assert.match(html, /role="alert"[^>]*>[^<]*saved key[^<]*credential command[^<]*custom headers/i);
+});
+
+test('changing provider families warns about lost settings even when authentication matches', async t => {
+  const root = await openSettings(t, () => Response.json({ profiles: [{ ...gateway, authMode: 'x-api-key' }] }));
+  act(() => root.findByProps({ value: 'openai-chat' }).props.onChange({ target: { value: 'anthropic-messages' } }));
+  assert.match(root.findByProps({ role: 'alert' }).children.join(''), /saved key.*credential command.*custom headers/i);
+});

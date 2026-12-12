@@ -39,6 +39,7 @@ interface ProfileForm {
   id: string; label: string; protocol: LlmProtocol; baseUrl: string; model: string; authMode: LlmAuthMode;
   chatCompatibility?: LlmChatCompatibility;
   savedProfile?: LlmProfilePublic;
+  discardSavedCredentials?: boolean;
   secret: string; hasSecret: boolean; clearSecret: boolean; headersText: string; headersDirty: boolean; clearHeaders: boolean; region: string; awsProfile: string; command: string; credentialCommand: string; hasCredentialCommand: boolean; credentialCommandHint: string | null; clearCredentialCommand: boolean; allowPrivateNetwork: boolean; source: 'environment' | 'saved' | 'new';
 }
 
@@ -52,8 +53,8 @@ function formFromProfile(profile: LlmProfilePublic): ProfileForm {
 
 /** Saved commands are never sent back to the UI: send one only when it is new or being cleared. */
 function credentialCommandWrite(form: ProfileForm): { credentialCommand?: string; clearCredentialCommand?: boolean } {
-  if (form.clearCredentialCommand) return { credentialCommand: '', clearCredentialCommand: true };
   const command = straightenQuotes(form.credentialCommand).trim();
+  if (form.clearCredentialCommand || (form.discardSavedCredentials && !command)) return { credentialCommand: '', clearCredentialCommand: true };
   return command ? { credentialCommand: command } : {};
 }
 
@@ -61,20 +62,13 @@ function usesCredentialCommand(form: ProfileForm): boolean {
   return Boolean(form.credentialCommand.trim()) || (form.hasCredentialCommand && !form.clearCredentialCommand);
 }
 
-function hasConfiguredHeaders(text: string): boolean {
-  try {
-    const value = JSON.parse(text || '{}');
-    return Boolean(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length);
-  } catch {
-    return false;
-  }
-}
-
 export function changeProfileProtocol(form: ProfileForm, protocol: LlmProtocol, existing: boolean): ProfileForm {
   const choice = providerChoice(protocol);
   const sameFamily = providerChoice(form.protocol).id === choice.id;
   const local = Boolean(choice.command);
   const clearsCredentials = local || !sameFamily;
+  // Crossing provider families discards saved values even if the user later returns to the original protocol.
+  const discardSaved = clearsCredentials && existing;
   const http = ['openai-chat', 'openai-responses', 'anthropic-messages'];
   return {
     ...form, protocol,
@@ -85,17 +79,17 @@ export function changeProfileProtocol(form: ProfileForm, protocol: LlmProtocol, 
     region: local ? '' : form.region,
     awsProfile: local ? '' : form.awsProfile,
     allowPrivateNetwork: local ? false : form.allowPrivateNetwork,
-    ...(clearsCredentials ? { savedProfile: undefined } : {}),
+    ...(discardSaved ? { discardSavedCredentials: true } : {}),
     secret: clearsCredentials ? '' : form.secret,
     hasSecret: clearsCredentials ? false : form.hasSecret,
-    clearSecret: form.clearSecret || clearsCredentials && existing && form.hasSecret,
+    clearSecret: form.clearSecret || discardSaved,
     credentialCommand: clearsCredentials ? '' : form.credentialCommand,
     hasCredentialCommand: clearsCredentials ? false : form.hasCredentialCommand,
     credentialCommandHint: clearsCredentials ? null : form.credentialCommandHint,
-    clearCredentialCommand: form.clearCredentialCommand || clearsCredentials && existing && form.hasCredentialCommand,
+    clearCredentialCommand: form.clearCredentialCommand || discardSaved,
     headersText: clearsCredentials ? '{}' : form.headersText,
     headersDirty: clearsCredentials ? false : form.headersDirty,
-    clearHeaders: form.clearHeaders || clearsCredentials && existing && hasConfiguredHeaders(form.headersText),
+    clearHeaders: form.clearHeaders || discardSaved,
   };
 }
 
@@ -191,7 +185,9 @@ export function LlmBadge() {
         const current = await llmApi.profiles();
         if (current.profiles.some(profile => profile.id === id)) throw new Error(duplicateIdMessage);
       }
-      const saved = await llmApi.save(id, { label: form.label, protocol: form.protocol, baseUrl: form.baseUrl, model: form.model, authMode: form.authMode, secret: form.secret || undefined, clearSecret: form.clearSecret, ...(form.headersDirty ? { headers } : {}), clearHeaders: form.clearHeaders, region: form.region, awsProfile: form.awsProfile, command: form.command, ...credentialCommandWrite(form), allowPrivateNetwork: form.allowPrivateNetwork, chatCompatibility: form.protocol === 'openai-chat' ? form.chatCompatibility ?? 'auto' : 'auto' });
+      const clearSecret = form.clearSecret || Boolean(form.discardSavedCredentials && !form.secret);
+      const clearHeaders = form.clearHeaders || Boolean(form.discardSavedCredentials && !form.headersDirty);
+      const saved = await llmApi.save(id, { label: form.label, protocol: form.protocol, baseUrl: form.baseUrl, model: form.model, authMode: form.authMode, secret: form.secret || undefined, clearSecret, ...(form.headersDirty ? { headers } : {}), clearHeaders, region: form.region, awsProfile: form.awsProfile, command: form.command, ...credentialCommandWrite(form), allowPrivateNetwork: form.allowPrivateNetwork, chatCompatibility: form.protocol === 'openai-chat' ? form.chatCompatibility ?? 'auto' : 'auto' });
       setForm(formFromProfile(saved)); setSetupStatus(null); setFormDirty(false); setEditingExisting(true); setFeedback({ tone: 'success', message: 'Provider profile saved securely.' }); await load();
     } catch (error) { setFeedback({ tone: 'error', message: error instanceof Error ? error.message : String(error) }); }
     finally { setBusy(false); }
@@ -351,10 +347,10 @@ export function ProfileEditor({
     return () => { modelRequestSequence.current += 1; };
   }, [loadModels]);
 
-  const authChanged = savedProfile && savedProfile.authMode !== form.authMode;
-  const losesSavedValues = authChanged && (savedProfile.hasSecret || savedProfile.hasCredentialCommand || Object.keys(savedProfile.headers).length > 0);
+  const resetsCredentials = savedProfile && (form.discardSavedCredentials || savedProfile.authMode !== form.authMode);
+  const losesSavedValues = resetsCredentials && (savedProfile.hasSecret || savedProfile.hasCredentialCommand || Object.keys(savedProfile.headers).length > 0);
   const changeAuth = (authMode: LlmAuthMode) => {
-    if (!savedProfile) {
+    if (!savedProfile || form.discardSavedCredentials) {
       setForm({
         ...form, authMode,
         ...((authMode === 'aws' || authMode === 'none') ? { secret: '', credentialCommand: '' } : {}),
@@ -366,10 +362,10 @@ export function ProfileEditor({
     const saved = savedProfile.authMode === authMode ? savedProfile : undefined;
     setForm({
       ...form, authMode,
-      secret: '', hasSecret: saved?.hasSecret ?? false, clearSecret: false,
+      secret: '', hasSecret: saved?.hasSecret ?? false,
       credentialCommand: '', hasCredentialCommand: saved?.hasCredentialCommand ?? false,
-      credentialCommandHint: saved?.credentialCommandHint ?? null, clearCredentialCommand: false,
-      headersText: JSON.stringify(saved?.headers ?? {}, null, 2), headersDirty: false, clearHeaders: false,
+      credentialCommandHint: saved?.credentialCommandHint ?? null,
+      headersText: JSON.stringify(saved?.headers ?? {}, null, 2), headersDirty: false,
     });
   };
 
@@ -420,14 +416,14 @@ export function ProfileEditor({
             <label>Authentication<select value={form.authMode} onChange={(event) => changeAuth(event.target.value as LlmAuthMode)}>{bedrock && <option value="aws">AWS credentials</option>}<option value="bearer">Bearer token</option>{http && <option value="x-api-key">API key header</option>}{http && <option value="none">No authentication</option>}</select></label>
             {authUsesSecret && <label className="full">Credential command (optional)<input value={form.credentialCommand} disabled={form.clearCredentialCommand && form.hasCredentialCommand} autoCorrect="off" autoCapitalize="off" spellCheck={false} onChange={(event) => setForm({ ...form, credentialCommand: event.target.value, clearCredentialCommand: false })} placeholder={form.hasCredentialCommand && existing ? `Saved (${form.credentialCommandHint ?? 'command'}) - leave blank to keep it` : 'e.g. a CLI that prints a fresh token'} /><span className="section-hint">Run for each request; its output is used as the key or token. Use this for gateways that mint short-lived tokens. Leave blank to use a static key. The first run of a new command asks for your approval.</span></label>}
             {authUsesSecret && existing && form.hasCredentialCommand && <label className="full llm-clear-secret"><input type="checkbox" checked={form.clearCredentialCommand} onChange={(event) => setForm({ ...form, clearCredentialCommand: event.target.checked, credentialCommand: event.target.checked ? '' : form.credentialCommand })} /> Clear the saved credential command</label>}
-            {showHeaders && <><label className="full">Safe custom headers<textarea rows={3} value={form.headersText} autoCorrect="off" autoCapitalize="off" spellCheck={false} onChange={(event) => setForm({ ...form, headersText: event.target.value, headersDirty: true, clearHeaders: false })} /></label>{!authChanged && <label className="full llm-clear-secret"><input type="checkbox" checked={form.clearHeaders} onChange={(event) => setForm({ ...form, clearHeaders: event.target.checked, headersDirty: false })} /> Clear all saved custom headers</label>}</>}
+            {showHeaders && <><label className="full">Safe custom headers<textarea rows={3} value={form.headersText} autoCorrect="off" autoCapitalize="off" spellCheck={false} onChange={(event) => setForm({ ...form, headersText: event.target.value, headersDirty: true, clearHeaders: false })} /></label>{!resetsCredentials && <label className="full llm-clear-secret"><input type="checkbox" checked={form.clearHeaders} onChange={(event) => setForm({ ...form, clearHeaders: event.target.checked, headersDirty: false })} /> Clear all saved custom headers</label>}</>}
             <label className="full llm-clear-secret"><input type="checkbox" checked={form.allowPrivateNetwork} onChange={(event) => set('allowPrivateNetwork', event.target.checked)} /> Allow this profile to reach an approved private company gateway</label>
           </>}
         {existing && authUsesSecret && form.hasSecret && <label className="full llm-clear-secret"><input type="checkbox" checked={form.clearSecret} onChange={(event) => setForm({ ...form, clearSecret: event.target.checked, secret: event.target.checked ? '' : form.secret })} /> Clear the saved secret</label>}
         </div></details>
       </div>
       {idInUse && <p className="section-hint warn" role="alert">{duplicateIdMessage}</p>}
-      {losesSavedValues && <p className="section-hint warn" role="alert">Saving with different authentication removes any saved key, credential command and custom headers. Enter any replacements before saving.</p>}
+      {losesSavedValues && <p className="section-hint warn" role="alert">Saving these changes removes any saved key, credential command and custom headers. Enter any replacements before saving.</p>}
       <p className="section-hint llm-test-usage">Test connection sends a model request and consumes provider usage. Usage limits and charges follow your provider account settings.</p>
       <div className="llm-editor-actions">
         <button className="btn primary" type="button" disabled={busy || !canSave} onClick={() => void onSave()}>Save profile</button>
