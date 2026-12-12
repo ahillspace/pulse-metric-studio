@@ -120,6 +120,28 @@ test('Responses combines text parts and skips non-message output', async () => {
   assert.equal((await provider.complete({ messages: [] })).text, 'first second');
 });
 
+test('Responses rejects a reasoning-only OK instead of reporting a connection-test answer', async () => {
+  const provider = new HttpLlmProvider(profile('openai-responses'), async () => Response.json({
+    output: [{ type: 'reasoning', content: [{ type: 'reasoning_text', text: 'OK' }] }],
+  }), allowEndpoint);
+  await assert.rejects(provider.complete({ messages: [] }), { code: 'invalid_provider_response' });
+});
+
+test('Responses uses only assistant text when reasoning accompanies the answer', async () => {
+  const provider = new HttpLlmProvider(profile('openai-responses'), async () => Response.json({
+    output: [
+      { type: 'reasoning', content: [{ text: 'internal' }] },
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'prompt' }] },
+      { type: 'message', role: 'assistant', content: [
+        { type: 'reasoning_text', text: 'internal' },
+        { type: 'output_text', text: 'first ' },
+        { type: 'text', text: 'second' },
+      ] },
+    ],
+  }), allowEndpoint);
+  assert.equal((await provider.complete({ messages: [] })).text, 'first second');
+});
+
 test('HTTP provider failures never include response bodies or secrets', async () => {
   const provider = new HttpLlmProvider(profile('openai-chat'), async () => new Response('server leaked secret-value', { status: 500 }), allowEndpoint);
   await assert.rejects(

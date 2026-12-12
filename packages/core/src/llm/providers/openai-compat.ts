@@ -218,8 +218,13 @@ function responseText(protocol: StoredLlmProfile['protocol'], data: any): string
   if (protocol === 'openai-responses') {
     if (typeof data?.output_text === 'string') return data.output_text.trim();
     const output: unknown = data?.output;
-    if (!Array.isArray(output) || output.some(item => item?.content != null && !Array.isArray(item.content))) return '';
-    return contentText(output.flatMap(item => item?.content ?? []));
+    if (!Array.isArray(output)) return '';
+    // Compatible gateways may omit type and role tags. Explicit tags must describe assistant text.
+    const messages = output.filter(item => (item?.type === undefined || item.type === 'message')
+      && (item?.role === undefined || item.role === 'assistant'));
+    if (messages.some(item => item?.content != null && !Array.isArray(item.content))) return '';
+    const parts = messages.flatMap(item => item?.content ?? []);
+    return contentText(parts.filter(part => part?.type === undefined || part.type === 'output_text' || part.type === 'text'));
   }
   const content = Array.isArray(data?.choices) ? data.choices[0]?.message?.content : undefined;
   return typeof content === 'string' ? content.trim() : '';
