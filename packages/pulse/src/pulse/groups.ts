@@ -24,6 +24,15 @@ export interface GroupInfo {
   existedBefore: boolean;
 }
 
+/** The directory read failed before a group creation request could be sent. */
+export class GroupLookupError extends TableauError {
+  constructor(cause: unknown) {
+    const error = cause instanceof TableauError ? cause : new TableauError("Group lookup failed.", 0);
+    super(error.message, error.status, error.bodySnippet, error.kind, error.providerCode, error.providerInfo, error.sent);
+    this.cause = cause;
+  }
+}
+
 function escapeXml(s: string): string {
   return s
     .replace(/&/g, "&amp;")
@@ -60,12 +69,14 @@ export async function ensureGroup(
         existedBefore: true,
       };
   } catch (e) {
-    if (e instanceof TableauError && e.kind === "auth") throw e;
+    if (e instanceof TableauError && e.kind === "auth") throw new GroupLookupError(e);
     // fall through to REST search
   }
 
   // A malformed directory is not evidence that the group is absent.
-  const groups = await listTableauGroups(session);
+  const groups = await listTableauGroups(session).catch((error: unknown) => {
+    throw new GroupLookupError(error);
+  });
   const match = groups.find((group) => group.name.toLowerCase() === safeName.toLowerCase());
   if (match) return { ...match, existedBefore: true };
 

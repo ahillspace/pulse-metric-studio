@@ -258,6 +258,53 @@ for (const step of ['group', 'membership'] as const) {
   });
 }
 
+for (const [step, status, outcome] of [
+  ['lookup', 503, 'failed'],
+  ['creation', 403, 'failed'],
+  ['membership', 403, 'failed'],
+  ['membership', 401, 'failed'],
+  ['creation', 503, 'unknown'],
+  ['membership', 503, 'unknown'],
+] as const) {
+  test(`a ${status} during group ${step} keeps the outcome ${outcome} through definition undo`, async () => {
+    const run = await fixture('group', 'allowed', session, 1, { ensureGroup, addMember: addUserToGroup });
+    const fixtureFetch = globalThis.fetch;
+    const groupCreated = step === 'membership';
+    const writes: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      if (path.endsWith('/definitions') || path.endsWith('/subscriptions:batchCreate')) return fixtureFetch(input, init);
+      if (init?.method === 'GET') {
+        if (step !== 'lookup' || path === '/api/-/groups') return Response.json({ groups: [] });
+      } else {
+        writes.push(path.endsWith('/groups') ? 'group' : 'membership');
+        if (groupCreated && path.endsWith('/groups')) return new Response('<group id="created-group" />');
+      }
+      return new Response('<error><summary>Group request failed</summary></error>', { status });
+    };
+    try {
+      const response = await run.publish();
+      assert.equal(response.statusCode, 200, response.body);
+      const { id, follow } = response.json();
+      assert.equal(follow.group.status, groupCreated ? 'created' : outcome);
+      if (groupCreated) assert.equal(follow.group.id, 'created-group');
+      assert.equal(follow.membership.status, groupCreated ? outcome : 'not_attempted');
+      assert.match(follow[groupCreated ? 'membership' : 'group'].error, new RegExp(`HTTP ${status}`));
+      assert.equal(follow.subscriptions[0].status, groupCreated && status !== 401 ? 'created' : 'not_attempted');
+      assert.deepEqual((await run.publish()).json().follow, follow);
+      assert.deepEqual(writes, step === 'lookup' ? [] : step === 'creation' ? ['group'] : ['group', 'membership']);
+      const url = `/api/pulse/receipts/${id}`;
+      const undo = await run.app.inject({ method: 'POST', url: `${url}/undo` });
+      assert.equal(undo.statusCode, 200, undo.body);
+      assert.equal(undo.json().items[0].undoStatus, 'deleted');
+      assert.deepEqual(undo.json().follow, follow);
+      const clear = await run.app.inject({ method: 'DELETE', url });
+      assert.equal(clear.statusCode, outcome === 'unknown' ? 409 : 200, clear.body);
+    } finally { await run.app.close(); }
+  });
+}
+
 test('a publication conflict retains descriptive provider detail and code through its receipt', async () => {
   const run = await fixture('none');
   globalThis.fetch = async () => Response.json({ error: { code: '409902', summary: 'Definition conflict', detail: 'A matching metric definition already exists.' } }, { status: 409, headers: { validation_code: '409902' } });

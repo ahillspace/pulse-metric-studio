@@ -31,7 +31,7 @@ import {
   activePublishRuns,
   PulseRepository,
 } from "../persistence/repository.js";
-import { addUserToGroup, ensureGroup, deleteGroup } from "../pulse/groups.js";
+import { addUserToGroup, ensureGroup, deleteGroup, GroupLookupError } from "../pulse/groups.js";
 import {
   batchCreateGroupSubscriptions,
   batchCreateUserSubscriptions,
@@ -102,9 +102,12 @@ function diagnostic(error: unknown, operation: PulseOperation = 'publish', sessi
   };
 }
 
-function throttledFollowStatus(error: unknown): 'not_attempted' | 'failed' | 'unknown' {
-  if (!(error instanceof TableauError) || error.status !== 429) return 'unknown';
-  return error.sent === false ? 'not_attempted' : 'failed';
+function followFailureStatus(error: unknown): 'not_attempted' | 'failed' | 'unknown' {
+  if (!(error instanceof TableauError)) return 'unknown';
+  if (error.sent === false) return 'not_attempted';
+  return error instanceof GroupLookupError || error.kind === 'auth' || [400, 401, 403, 404, 422, 429].includes(error.status)
+    ? 'failed'
+    : 'unknown';
 }
 
 function definitionSummary(
@@ -363,7 +366,7 @@ export class PulsePublishService {
           group = await this.dependencies.ensureGroup(session, name);
         } catch (error) {
           follow.group = {
-            status: throttledFollowStatus(error),
+            status: followFailureStatus(error),
             name,
             error: pulseOperationErrorMessage(error, 'group', [session.token]),
           };
@@ -394,7 +397,7 @@ export class PulsePublishService {
             authenticationFailed =
               error instanceof TableauError && error.kind === "auth";
             follow.membership = {
-              status: membershipRequested ? throttledFollowStatus(error) : "failed",
+              status: membershipRequested ? followFailureStatus(error) : "failed",
               error: pulseOperationErrorMessage(error, 'membership', [session.token]),
             };
           }
@@ -444,10 +447,7 @@ export class PulsePublishService {
         authenticationFailed = error instanceof TableauError && error.kind === 'auth';
         const confirmation = error instanceof SubscriptionBatchInterrupted && error.phase === 'confirmation';
         // A rejected confirmation read says nothing about the preceding write.
-        if (error instanceof TableauError && !confirmation)
-          subscription.status = authenticationFailed || [400, 403, 404, 422].includes(error.status)
-            ? 'failed'
-            : throttledFollowStatus(error);
+        if (!confirmation) subscription.status = followFailureStatus(error);
         subscription.error = pulseOperationErrorMessage(error, 'follow', [session.token]);
       }
       this.repository.saveFollow(commandId, follow);
