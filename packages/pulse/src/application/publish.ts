@@ -101,6 +101,12 @@ function diagnostic(error: unknown, operation: PulseOperation = 'publish', sessi
     ...(error instanceof PulseApplicationError ? { code: error.code } : {}),
   };
 }
+
+function throttledFollowStatus(error: unknown): 'not_attempted' | 'failed' | 'unknown' {
+  if (!(error instanceof TableauError) || error.status !== 429) return 'unknown';
+  return error.sent === false ? 'not_attempted' : 'failed';
+}
+
 function definitionSummary(
   draft: PulseDraftRecord,
   catalog: DatasourceCatalog,
@@ -299,12 +305,9 @@ export class PulsePublishService {
           );
         } catch (error) {
           item.diagnostic = diagnostic(error, 'publish', session);
-          // Only definitive validation/auth/permission rejection establishes no creation.
-          if (
-            error instanceof TableauError &&
-            [400, 401, 403, 422].includes(error.status)
-          )
-            item.creationStatus = "not_created";
+          // A local cooldown can refuse a later write without sending it to Tableau.
+          if (error instanceof TableauError && [400, 401, 403, 422, 429].includes(error.status))
+            item.creationStatus = error.sent === false ? "not_attempted" : "not_created";
           this.repository.saveItem(request.commandId, item);
           if (error instanceof TableauError && error.kind === "auth") {
             authenticationFailed = true;
@@ -360,7 +363,7 @@ export class PulsePublishService {
           group = await this.dependencies.ensureGroup(session, name);
         } catch (error) {
           follow.group = {
-            status: "unknown",
+            status: throttledFollowStatus(error),
             name,
             error: pulseOperationErrorMessage(error, 'group', [session.token]),
           };
@@ -391,7 +394,7 @@ export class PulsePublishService {
             authenticationFailed =
               error instanceof TableauError && error.kind === "auth";
             follow.membership = {
-              status: membershipRequested ? "unknown" : "failed",
+              status: membershipRequested ? throttledFollowStatus(error) : "failed",
               error: pulseOperationErrorMessage(error, 'membership', [session.token]),
             };
           }
@@ -440,8 +443,11 @@ export class PulsePublishService {
       } catch (error) {
         authenticationFailed = error instanceof TableauError && error.kind === 'auth';
         const confirmation = error instanceof SubscriptionBatchInterrupted && error.phase === 'confirmation';
-        if (error instanceof TableauError && !confirmation && (authenticationFailed || [400, 403, 404, 422].includes(error.status)))
-          subscription.status = 'failed';
+        // A rejected confirmation read says nothing about the preceding write.
+        if (error instanceof TableauError && !confirmation)
+          subscription.status = authenticationFailed || [400, 403, 404, 422].includes(error.status)
+            ? 'failed'
+            : throttledFollowStatus(error);
         subscription.error = pulseOperationErrorMessage(error, 'follow', [session.token]);
       }
       this.repository.saveFollow(commandId, follow);

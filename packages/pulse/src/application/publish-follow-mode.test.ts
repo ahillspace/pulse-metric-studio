@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import Fastify from 'fastify';
 import { captureTableauUserAccess, clearSession, closeDb, config, getDb, registerTableauRoutes, setSession, type TableauSession } from '@pulse-metric-studio/core';
 import { defaultPulseMetric, emptyPulseDocument, type DatasourceCatalog } from '@pulse-metric-studio/shared';
+import { addUserToGroup, ensureGroup } from '../pulse/groups.js';
 import { registerPulseRoutes } from '../pulse/routes.js';
 
 const originalFetch = globalThis.fetch;
@@ -21,7 +22,13 @@ beforeEach(() => setSession(session, { connectionId: 'connection', patSecret: ''
 afterEach(() => { globalThis.fetch = originalFetch; clearSession(); });
 after(() => { closeDb(); fs.rmSync(directory, { recursive: true, force: true }); });
 
-async function fixture(mode: 'none' | 'self' | 'group', access: 'allowed' | 'denied' | 'unknown' | 'actual' = 'allowed', owner = session, itemCount = 1) {
+async function fixture(
+  mode: 'none' | 'self' | 'group',
+  access: 'allowed' | 'denied' | 'unknown' | 'actual' = 'allowed',
+  owner = session,
+  itemCount = 1,
+  groups?: { ensureGroup: typeof ensureGroup; addMember: typeof addUserToGroup },
+) {
   const calls = { writes: 0, group: 0, currentUser: 0, access: 0 };
   const bodies: Array<{ metric_id: string; followers: unknown[] }> = [];
   const actualContext = { ...context, serverUrl: owner.serverUrl, datasourceLuid: `datasource-${crypto.randomUUID()}` };
@@ -43,6 +50,7 @@ async function fixture(mode: 'none' | 'self' | 'group', access: 'allowed' | 'den
     resolve: async (_session, definitionId) => definitionId.replace('created-definition', 'confirmed-metric'),
     ensureGroup: async () => { calls.group++; return { id: 'group', name: 'Audience', existedBefore: false }; },
     addMember: async () => { calls.group++; }, currentUser: async () => { calls.currentUser++; return 'unexpected-user'; },
+    ...groups,
     ...(access === 'actual' ? {} : { groupCreationAccess: () => { calls.access++; return { state: access, reasonCode: `fixture_${access}`, message: `Group creation is ${access}.` }; } }),
   } });
   const document = { ...emptyPulseDocument(), followMode: mode };
@@ -167,6 +175,88 @@ test('a new authenticated generation invalidates the reviewed self publication f
     assert.equal(run.calls.writes, 0);
   } finally { await run.app.close(); }
 });
+
+// Longer than the publication request deadlines, so a second write is refused before dispatch.
+const limited = () => Response.json({ error: 'Limited' }, { status: 429, headers: { 'Retry-After': '180' } });
+
+test('publication distinguishes a rejected definition from a later unsent definition during cooldown', async () => {
+  const owner = { ...session, userId: 'definition-throttle' };
+  setSession(owner, { connectionId: 'connection', patSecret: '' });
+  const run = await fixture('none', 'allowed', owner, 2);
+  let writes = 0;
+  globalThis.fetch = async () => { writes++; return limited(); };
+  try {
+    const response = await run.publish();
+    assert.equal(response.statusCode, 200, response.body);
+    const receipt = response.json();
+    assert.deepEqual(receipt.items.map((item: { creationStatus: string }) => item.creationStatus), ['not_created', 'not_attempted']);
+    assert.equal(receipt.unknownCount, 0);
+    assert.ok(receipt.items.every((item: { diagnostic: { status: number } }) => item.diagnostic.status === 429));
+    assert.deepEqual((await run.publish()).json().items, receipt.items);
+    assert.equal(writes, 1);
+    assert.equal((await run.app.inject({ method: 'DELETE', url: `/api/pulse/receipts/${receipt.id}` })).statusCode, 200);
+  } finally { await run.app.close(); }
+});
+
+for (const phase of ['submission', 'confirmation'] as const) {
+  test(`a follow ${phase} throttle preserves earlier publication results and later unsent follows`, async () => {
+    const owner = { ...session, userId: `follow-throttle-${phase}` };
+    setSession(owner, { connectionId: 'connection', patSecret: '' });
+    const run = await fixture('self', 'allowed', owner, 3);
+    const sent: string[] = [];
+    let creates = 0;
+    globalThis.fetch = async (input, init) => {
+      if (String(input).endsWith('/definitions')) return Response.json({ definition: { metadata: { id: `created-definition-${++creates}` } } });
+      sent.push(String(init?.method));
+      if (sent.length === 1) return Response.json({ subscriptions: [{ follower: { user_id: owner.userId } }] });
+      if (phase === 'confirmation' && init?.method === 'POST') return Response.json({ error: 'Conflict' }, { status: 409 });
+      return limited();
+    };
+    try {
+      const response = await run.publish();
+      assert.equal(response.statusCode, 200, response.body);
+      const receipt = response.json();
+      const confirmation = phase === 'confirmation';
+      assert.deepEqual(receipt.follow.subscriptions.map((item: { status: string }) => item.status),
+        ['created', confirmation ? 'unknown' : 'failed', 'not_attempted']);
+      assert.match(receipt.follow.subscriptions[1].error, /429/);
+      assert.deepEqual((await run.publish()).json().follow, receipt.follow);
+      assert.deepEqual(sent, confirmation ? ['POST', 'POST', 'GET'] : ['POST', 'POST']);
+      const clear = await run.app.inject({ method: 'DELETE', url: `/api/pulse/receipts/${receipt.id}` });
+      assert.equal(clear.statusCode, confirmation ? 409 : 200, clear.body);
+    } finally { await run.app.close(); }
+  });
+}
+
+for (const step of ['group', 'membership'] as const) {
+  test(`a rejected ${step} write preserves confirmed creation and leaves later follows unsent`, async () => {
+    const owner = { ...session, userId: `group-throttle-${step}` };
+    setSession(owner, { connectionId: 'connection', patSecret: '' });
+    const run = await fixture('group', 'allowed', owner, 1, { ensureGroup, addMember: addUserToGroup });
+    const writes: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith('/definitions')) return Response.json({ definition: { metadata: { id: 'created-definition' } } });
+      if (init?.method === 'GET') return Response.json({ groups: [] });
+      writes.push(path);
+      if (path.endsWith('/groups') && step === 'membership') return new Response('<group id="created-group" />');
+      return limited();
+    };
+    try {
+      const response = await run.publish();
+      assert.equal(response.statusCode, 200, response.body);
+      const receipt = response.json();
+      assert.equal(receipt.items[0].creationStatus, 'created');
+      assert.equal(receipt.follow.group.status, step === 'group' ? 'failed' : 'created');
+      assert.equal(receipt.follow.membership.status, step === 'membership' ? 'failed' : 'not_attempted');
+      assert.equal(receipt.follow.subscriptions[0].status, 'not_attempted');
+      assert.match(receipt.follow[step].error, /429/);
+      if (step === 'membership') assert.equal(receipt.follow.group.id, 'created-group');
+      assert.equal(writes.length, step === 'group' ? 1 : 2);
+      assert.equal((await run.app.inject({ method: 'DELETE', url: `/api/pulse/receipts/${receipt.id}` })).statusCode, 200);
+    } finally { await run.app.close(); }
+  });
+}
 
 test('a publication conflict retains descriptive provider detail and code through its receipt', async () => {
   const run = await fixture('none');
