@@ -207,9 +207,10 @@ export function DimensionalFork({
   useEffect(() => {
     const token = searchSeqRef.current.next();
     if (valueMode !== "search-required") return;
+    // Retire both the rows and the bulk-selection target before debouncing.
+    setMatches([]);
+    setTruncated(false);
     if (!search.trim()) {
-      setMatches([]);
-      setTruncated(false);
       // Release a spinner left on by a search fetch this run supersedes; the
       // superseded fetch's gated .finally will not fire. Guard on the ref so we
       // never turn off the count/fetch-all load that owns the flag.
