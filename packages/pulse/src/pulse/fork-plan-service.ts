@@ -35,10 +35,6 @@ import {
   type PulseDefinition,
   type PulseExactMetric,
 } from './pulse-client.js';
-import {
-  metricDefinitionId,
-  metricSpecification,
-} from './metric-facts.js';
 
 const PROVIDER_CONCURRENCY = 5;
 const providerFailureCount = Symbol('providerFailureCount');
@@ -287,8 +283,14 @@ export class PulseForkPlanService {
         const creationStatus = response.created ? 'created' as const : 'existing' as const;
         const raw = response.raw;
         const providerMetric = isRecord(raw) && isRecord(raw.metric) ? raw.metric as PulseExactMetric : undefined;
-        const metric = exactMetricVariant(response.metricId, {}, { ...providerMetric, id: response.metricId, definition_id: source.definitionId, specification: structuredClone(specification) });
-        return { sourceMetricId: source.metricId, definitionId: source.definitionId, status: creationStatus, creationStatus, sent: true, metricId: response.metricId, metric, requestedSpecification: specification };
+        // The write is confirmed, but only matching identities may bind the result to a definition for inventory and deletion.
+        const matches = !providerMetric || matchesDestinationIdentity(providerMetric, response.metricId, source, capturedSiteId);
+        const metric = exactMetricVariant(response.metricId, {}, { ...(matches ? providerMetric : {}), specification });
+        return {
+          sourceMetricId: source.metricId,
+          ...(matches ? { definitionId: source.definitionId } : { reconciliationStatus: 'failed' as const }),
+          status: creationStatus, creationStatus, sent: true, metricId: response.metricId, metric, requestedSpecification: specification,
+        };
 
       } catch (error) {
         if (error instanceof TableauError && error.kind === 'auth')
@@ -615,6 +617,15 @@ function summarizeResults(
     enumerable: false,
   });
   return summary;
+}
+
+function matchesDestinationIdentity(metric: PulseExactMetric, metricId: string, source: ResolvedSource, siteId: string): boolean {
+  const matches = (expected: string, ...ids: unknown[]) => ids.every(id => id === undefined || id === expected);
+  return matches(metricId, metric.id, metric.metadata?.id)
+    && matches(source.definitionId, metric.definition_id, metric.specification_reference?.definition_id, metric.definition?.metadata?.id)
+    && matches(siteId, metric.site_id, metric.site?.id)
+    && [metric.specification, metric.metric_specification].every(specification =>
+      !isRecord(specification?.datasource) || matches(source.datasourceLuid, specification.datasource.id));
 }
 
 function confirmedCreationRejection(error: unknown): boolean {

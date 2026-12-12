@@ -335,6 +335,58 @@ test('a get-or-create response describing the metric differently still yields th
   assert.equal(forkPlanHttpStatus(summary), 200);
 });
 
+test('variant receipts preserve confirmed outcomes but conflicting identities cannot authorize deletion', async () => {
+  const context = { connectionId: 'fixture', serverUrl: session.serverUrl, siteId: session.siteId, datasourceLuid: 'datasource-1' };
+  const definition = { metadata: { id: 'definition' }, specification: { datasource: { id: context.datasourceLuid } } };
+  const responses = [
+    { definition_id: 'another-definition' },
+    { specification_reference: { definition_id: 'another-definition' } },
+    { definition: { metadata: { id: 'another-definition' } } },
+    { id: 'another-metric' },
+    { site: { id: 'another-site' } },
+    { metric_specification: { datasource: { id: 'another-datasource' } } },
+    { definition_id: 'definition', site_id: session.siteId },
+  ];
+  const metrics = responses.map((_, index) => ({
+    id: `source-${index}`, definition_id: 'definition', is_default: false, specification: { index },
+  }));
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const pathname = new URL(String(input)).pathname;
+    if (pathname.endsWith('/definitions')) return Response.json({ definitions: [definition] });
+    if (pathname.endsWith('/definitions/definition/metrics')) return Response.json({ metrics });
+    assert.ok(pathname.endsWith('/metrics:getOrCreate'), pathname);
+    const { specification: { index } } = JSON.parse(String(init?.body));
+    const id = `destination-${index}`;
+    return Response.json({
+      is_metric_created: index % 2 === 0,
+      metric: { id, metadata: { id }, definition_id: 'definition', is_default: false, ...responses[index] },
+    });
+  };
+  const app = Fastify();
+  registerPulseRoutes(app);
+  try {
+    const inventory = await loadPulseInventory(session, context.datasourceLuid, { refresh: true });
+    const response = await app.inject({ method: 'POST', url: '/api/pulse/metrics/fork', payload: {
+      version: 1, context, snapshotId: inventory.snapshotId, sourceMetricIds: metrics.map(metric => metric.id),
+      timeframe: { key: 'LAST_MONTH' }, clauses: [],
+    } });
+    assert.equal(response.statusCode, 200, response.body);
+    const summary = response.json<PulseForkPlanSummary>();
+    assert.equal(summary.failed, 0);
+    assert.deepEqual(summary.results.map(result => [result.metricId, result.creationStatus]),
+      responses.map((_, index) => [`destination-${index}`, index % 2 === 0 ? 'created' : 'existing']));
+    const patch = summary.inventoryPatch!;
+    const preview = await app.inject({ method: 'POST', url: '/api/pulse/registry/delete-preview', payload: {
+      context, snapshotId: patch.snapshotId, definitionIds: [], metricIds: ['destination-0'],
+    } });
+    assert.equal(preview.statusCode, 409, preview.body);
+    assert.equal(preview.json().code, 'delete_selection_unavailable');
+    assert.deepEqual(patch.upserts.map(entry => entry.metric.metricId), ['destination-6']);
+    assert.ok(summary.results.slice(0, -1).every(result => result.reconciliationStatus === 'failed'));
+  } finally { await app.close(); globalThis.fetch = originalFetch; }
+});
+
 test('classifies a complete provider failure as 502', async () => {
   const summary = await new PulseForkPlanService(dependencies({
     getOrCreate: async () => {
