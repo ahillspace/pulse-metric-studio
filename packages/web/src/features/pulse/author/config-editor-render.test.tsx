@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as NodeModule from "node:module";
 import React from "react";
+import { emit } from "@tauri-apps/api/event";
+import { mockIPC } from "@tauri-apps/api/mocks";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { createAuthorController, useAuthor } from "./controller";
 import { useConnection } from "../connections/controller";
@@ -223,3 +225,74 @@ for (const area of ["Author", "Metric Manager"]) {
     assert.equal(visibleAlert("Cannot load selected draft").length, 0);
   });
 }
+
+test("keeping edits after a failed update close cancels the native request before a later quit", async (t) => {
+  const originalAuthor = useAuthor.getState(), originalConnection = useConnection.getState();
+  const originalRegistry = useRegistry.getState(), originalActivity = useActivity.getState();
+  const globals = new Map(["document", "window", "HTMLElement", "isTauri"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  let renderer!: ReactTestRenderer;
+  t.after(() => {
+    act(() => renderer?.unmount());
+    useAuthor.getState().dispose();
+    useAuthor.setState(originalAuthor, true); useConnection.setState(originalConnection, true);
+    useRegistry.setState(originalRegistry, true); useActivity.setState(originalActivity, true);
+    for (const [key, descriptor] of globals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  const browser = Object.assign(new EventTarget(), {
+    crypto, setTimeout, matchMedia: () => Object.assign(new EventTarget(), { matches: false }),
+  });
+  Object.defineProperties(globalThis, {
+    window: { configurable: true, value: browser },
+    document: { configurable: true, value: new EventTarget() },
+    HTMLElement: { configurable: true, value: class {} },
+    isTauri: { configurable: true, value: true },
+  });
+  const actions: string[] = [];
+  let rejectCancellation = false;
+  mockIPC((command, args) => {
+    assert.equal(command, "pulse_shutdown");
+    const { action } = args as { action: string };
+    actions.push(action);
+    if (action === "cancel" && rejectCancellation) throw new Error("IPC unavailable");
+  }, { shouldMockEvents: true });
+  useAuthor.setState({ loadDrafts: async () => {}, refreshCatalog: async () => {} });
+  useConnection.setState({ session, checked: true, init: async () => {} });
+  useRegistry.setState({ activateContext: async () => {}, ensureLoaded: async () => {}, ensureFollowState: async () => {} });
+  useActivity.setState({ load: async () => {} });
+  t.mock.method(pulseApi, "readDraft", async () => draft("a"));
+  t.mock.method(pulseApi, "saveDraft", async () => { throw new Error("Disk full"); });
+  await useAuthor.getState().openDraft("a");
+  useAuthor.getState().setAudience("Keep my edits");
+  await act(async () => { renderer = create(<PulseApp />); });
+  const buttons = (label: string) => renderer.root.findAll(node => node.type === "button" && node.children.includes(label));
+  const reviewClose = async () => {
+    await act(async () => { await emit("pulse-shutdown-requested"); });
+    act(buttons("Review closing without saving")[0].props.onClick);
+  };
+
+  await reviewClose();
+  assert.deepEqual(actions, ["ready"]);
+  await act(async () => { await buttons("Keep editing")[0].props.onClick(); });
+  assert.deepEqual(actions, ["ready", "cancel"]);
+  assert.equal(buttons("Review closing without saving").length, 0);
+  assert.equal(useAuthor.getState().entries.a.document.digestAudience, "Keep my edits");
+
+  await reviewClose();
+  rejectCancellation = true;
+  await act(async () => { document.dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" })); });
+  assert.deepEqual(actions, ["ready", "cancel", "cancel"]);
+  const warning = renderer.root.find(node => node.props.role === "alert" && String(node.children[0]).includes("IPC unavailable"));
+  assert.match(String(warning.children[0]), /update may still run/i);
+  rejectCancellation = false;
+  act(buttons("Review closing without saving")[0].props.onClick);
+  await act(async () => { await renderer.root.findByProps({ "aria-label": "Close dialog" }).props.onClick(); });
+  assert.deepEqual(actions, ["ready", "cancel", "cancel", "cancel"]);
+  assert.equal(buttons("Review closing without saving").length, 0);
+
+  await reviewClose();
+  await act(async () => { await buttons("Discard unsaved changes and close")[0].props.onClick(); });
+  assert.deepEqual(actions, ["ready", "cancel", "cancel", "cancel", "complete"]);
+});

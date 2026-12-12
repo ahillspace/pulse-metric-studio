@@ -160,6 +160,17 @@ export default function PulseApp() {
     );
     return () => window.clearTimeout(timer);
   }, [notice]);
+  const keepEditing = async () => {
+    if (useAuthor.getState().closeStatus !== "open") return;
+    setReviewDiscard(false);
+    setCloseError(null);
+    try {
+      // A failed save leaves shutdown pending for explicit discard, including any requested update.
+      await invoke("pulse_shutdown", { action: "cancel" });
+    } catch (error) {
+      setCloseError(`The desktop could not cancel closing. An update may still run when you quit. Review closing and choose Keep editing to retry. ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
   const showActivity = () => {
     setArea("Activity");
     if (entry?.receipt) void useActivity.getState().open(entry.receipt.id);
@@ -354,9 +365,9 @@ export default function PulseApp() {
       {reviewDiscard && (
         <Modal
           title="Close without saving?"
-          onClose={() => setReviewDiscard(false)}
+          onClose={keepEditing}
           actions={<>
-            <button className="btn" onClick={() => setReviewDiscard(false)}>Keep editing</button>
+            <button className="btn" onClick={keepEditing}>Keep editing</button>
             <button className="btn danger" disabled={closing} onClick={async () => {
               if (useAuthor.getState().closeStatus !== "open") return;
               setReviewDiscard(false);
