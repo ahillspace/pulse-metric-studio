@@ -545,7 +545,8 @@ function configuredProfileHealth(profile: StoredLlmProfile): LlmProviderHealth {
   const cli = ['opencode', 'codex-cli', 'claude-code'].includes(profile.protocol);
   const bedrock = profile.protocol === 'bedrock-converse';
   const needsSecret = profile.authMode === 'bearer' || profile.authMode === 'x-api-key';
-  const configured = Boolean(profile.model && (cli ? profile.command : bedrock ? profile.region : profile.baseUrl)
+  // Each CLI adapter supplies its default launcher when the saved command is empty.
+  const configured = Boolean(profile.model && (cli || (bedrock ? profile.region : profile.baseUrl))
     && (!needsSecret || profile.secret || profile.credentialCommand));
   return {
     installed: cli ? null : true,
@@ -554,7 +555,7 @@ function configuredProfileHealth(profile: StoredLlmProfile): LlmProviderHealth {
     reasonCode: configured ? 'not_tested' : 'not_configured',
     reason: configured
       ? 'Configured. Installation, credentials, and model access have not been checked by this status request. Run a connection test to verify access.'
-      : 'Provider endpoint or launch command, model, or authentication configuration is missing.',
+      : 'Provider endpoint, region, model, or authentication configuration is missing.',
     resolvedModel: profile.model || null,
   };
 }

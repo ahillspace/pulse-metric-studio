@@ -590,6 +590,26 @@ test('local setup checks and model selection stay passive and support manual mod
   } finally { await app.close(); }
 });
 
+for (const protocol of ['codex-cli', 'claude-code', 'opencode'] as const) {
+  test(`${protocol} remains selectable after a successful test with the default launcher`, async () => {
+    const registry = new ProviderRegistry({
+      store: memoryProfiles([]), stateStore: memoryState(protocol), environment: {},
+      providerFactory: profile => provider(profile.id),
+    });
+    await registry.saveProfile({
+      id: protocol, label: protocol, protocol, command: '', model: 'explicit-model',
+      authMode: protocol === 'opencode' ? 'none' : 'local-account',
+    });
+    assert.equal((await registry.testProfile(protocol)).healthy, true);
+    const status = await registry.status();
+    assert.equal(status.resolvedProvider, protocol);
+    assert.equal(status.providers[protocol].installed, null);
+    assert.equal(status.providers[protocol].available, true);
+    assert.equal(status.readiness.state, protocol === 'opencode' ? 'green' : 'yellow');
+    assert.ok(status.readiness.lastSuccessfulAt);
+  });
+}
+
 test('unverified local account success stays history without claiming durable green readiness', async () => {
   const profile = { ...storedProfile('local', 'codex-cli', 'explicit-model'), authMode: 'local-account' as const, baseUrl: '', command: 'codex' };
   const store = memoryProfiles([profile]);
