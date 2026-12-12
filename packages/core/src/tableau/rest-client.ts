@@ -171,6 +171,12 @@ async function cancelBody(cancel: () => Promise<unknown>, deadline: number, sign
   });
 }
 
+function responseBodyTimeout(): TableauError {
+  const error = new TableauError('Tableau response body timed out.', 0, '', 'network');
+  error.name = 'TimeoutError';
+  return error;
+}
+
 async function readBoundedBytes(resp: Response, maxBytes: number, timeoutMs: number, signal?: AbortSignal | null, terminate?: () => void): Promise<ArrayBuffer> {
   const expiresAt = Date.now() + timeoutMs;
   const tooLarge = () => new TableauResponseSizeError();
@@ -190,7 +196,7 @@ async function readBoundedBytes(resp: Response, maxBytes: number, timeoutMs: num
   let abort: (() => void) | undefined;
   const deadline = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
-      reject(new TableauError('Tableau response body timed out.', 0, '', 'network'));
+      reject(responseBodyTimeout());
     }, timeoutMs);
     abort = () => reject(requestCancelled());
     signal?.addEventListener('abort', abort, { once: true });
@@ -208,6 +214,7 @@ async function readBoundedBytes(resp: Response, maxBytes: number, timeoutMs: num
     await cancelBody(() => reader.cancel(), expiresAt, signal, terminate);
     if (cancelled) throw requestCancelled();
     if (error instanceof TableauError) throw error;
+    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw responseBodyTimeout();
     throw new TableauError('Network error while reading the Tableau response.', 0, '', 'network');
   } finally {
     clearTimeout(timer!);
@@ -535,7 +542,7 @@ async function rawFetch(
         if (remaining <= 0) {
           if (resp.body) await cancelBody(() => resp!.body!.cancel(), deadline, signal, terminate);
           if (!resp.ok && !needsVersionDiagnostic) return { retry: false as const, response: bufferedResponse(resp, null) };
-          throw new TableauError('Tableau response body timed out.', 0, '', 'network');
+          throw responseBodyTimeout();
         }
         try {
           const bytes = await readBoundedBytes(resp, init.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES, remaining, signal, terminate);

@@ -101,6 +101,26 @@ test('wrong-user metadata, unknown roles, and transient status failure never gra
   } finally { await app.close(); }
 });
 
+for (const failure of ['network', 'timeout'] as const) {
+  test(`a profile body ${failure} failure after HTTP 200 keeps authentication but reports the connection unavailable`, async () => {
+    const owner = actor();
+    sessions.setSession(owner, { connectionId: 'fixture-connection', patSecret: 'fixture-pat' });
+    const app = await fixture(async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.error(failure === 'timeout' ? new DOMException('Timed out', 'TimeoutError') : new TypeError('Connection reset'));
+      },
+    })));
+    try {
+      const result = (await app.inject('/api/tableau/status')).json();
+      assert.equal(result.connected, true);
+      assert.equal(result.reachable, false);
+      assert.match(result.availabilityError, failure === 'timeout' ? /timed out/ : /could not reach/);
+      assert.equal(result.session.groupCreation.state, 'unknown');
+      assert.equal(sessions.getSession(), owner);
+    } finally { await app.close(); }
+  });
+}
+
 test('sign-in reuses its existing own-user read and does not infer Server delegated capabilities from a non-admin role', async () => {
   let reads = 0;
   const app = await fixture(async () => {

@@ -7,7 +7,7 @@ import {
   CredentialBrokerError,
   type CredentialBrokerClient,
 } from './credential-broker.js';
-import { apiPath, classifyStatus, DEFAULT_MAX_RESPONSE_BYTES, getTableauThrottleStatus, readBoundedBody, parseTableauProviderError, TableauError, type TableauSession } from './rest-client.js';
+import { apiPath, classifyStatus, DEFAULT_MAX_RESPONSE_BYTES, getTableauThrottleStatus, readBoundedBody, parseTableauProviderError, TableauError, TableauResponseSizeError, type TableauSession } from './rest-client.js';
 import { invalidateFieldsCache, listDatasources } from './vds-fields.js';
 import { discoverRestApiVersion, patSignin } from './signin.js';
 import { createTableauCallTrace, observedTableauFetch, finishObservedTableauResponse, type TableauCallTrace } from './telemetry.js';
@@ -278,7 +278,10 @@ export function registerTableauRoutes(
         const info = parseTableauProviderError(body, [checkedToken, session.token, session.userId, session.siteId, session.serverUrl]);
         throw new TableauError('Tableau profile check failed.', response.status, '', classifyStatus(response.status, body), info.providerCode, info);
       }
-      const payload = await readBoundedBody(response, DEFAULT_MAX_RESPONSE_BYTES, 10_000).then(text => JSON.parse(text)).catch(() => null);
+      const payload = await readBoundedBody(response, DEFAULT_MAX_RESPONSE_BYTES, 10_000).then(text => JSON.parse(text)).catch((error: unknown) => {
+        if (error instanceof SyntaxError || error instanceof TableauResponseSizeError) return null;
+        throw error;
+      });
       finishObservedTableauResponse(response);
       if (!isTableauUserAccessCheckCurrent(session, check)) return supersededStatus(session, check);
       if (session.token !== checkedToken) return retried
