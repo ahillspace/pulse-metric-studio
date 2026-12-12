@@ -443,6 +443,9 @@ Source changes remain local to that dialog until submission.
 Inspecting an inherited filter leaves each source's scope intact when another source is added.
 An explicit change applies to all selected sources.
 Loading the member count preserves the user's choice to include or exclude selected values.
+If the field has only one member, the picker cannot stage a new filter for it.
+After a source change, the preview waits for field compatibility before showing how staged filters affect each source.
+If the check fails, the preview explains why the filters are unavailable.
 Opening a timeframe-only variant dialog makes no Tableau request.
 Warm variant execution uses one get-or-create request per canonical destination and one validation query per distinct nonempty filter clause.
 The resulting call budget is `F + D`, where `F` counts those clauses and `D` counts destinations; timeframe-only execution uses `D`.
