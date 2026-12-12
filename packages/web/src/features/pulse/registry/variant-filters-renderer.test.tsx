@@ -58,6 +58,11 @@ async function openFilters(
     root,
     checkbox: (label: string) => root.findByProps({ "aria-label": "Dimension values" })
       .find(node => node.type === "span" && node.children.includes(label)).parent!.findByType("input"),
+    selectSource: (id: string, checked: boolean) => act(async () => {
+      const index = sources.findIndex(metric => metric.metricId === id);
+      const source = root.findByProps({ className: "pulse-variant-source-list" }).findAllByType("input")[index];
+      source.props.onChange({ target: { checked } });
+    }),
     async submit() {
       const button = root.findByProps({ className: "btn primary" });
       assert.equal(button.props.disabled, false);
@@ -68,16 +73,19 @@ async function openFilters(
   };
 }
 
-for (const edit of ["inspect", "change"] as const) {
+for (const edit of ["inspect", "change", "restore"] as const) {
   test(`adding a source after using Edit to ${edit} an inherited filter preserves only intentional overrides`, async (t) => {
-    const { root, checkbox, submit } = await openFilters(t);
+    const { root, checkbox, selectSource, submit } = await openFilters(t);
     await act(async () => { root.findByProps({ "aria-label": "Edit Region filter" }).props.onClick(); });
     assert.equal(checkbox("West").props.checked, true);
-    if (edit === "change") await act(async () => { checkbox("North").props.onChange(); });
+    if (edit !== "inspect") await act(async () => { checkbox("North").props.onChange(); });
+    if (edit === "restore") {
+      assert.ok(root.findByProps({ "aria-label": "Revert Region filter" }));
+      await act(async () => { checkbox("North").props.onChange(); });
+    }
 
     await act(async () => { root.findByType("details").props.onToggle({ currentTarget: { open: true } }); });
-    const east = root.findByProps({ className: "pulse-variant-source-list" }).findAllByType("input")[1];
-    await act(async () => { east.props.onChange({ target: { checked: true } }); });
+    await selectSource("East", true);
     await act(async () => {
       root.findByProps({ "aria-label": "Variant timeframe" }).props.onChange({ target: { value: "YEAR_TO_DATE" } });
     });
@@ -116,3 +124,33 @@ test("choosing Exclude while the member count loads keeps the selected mode thro
   }]);
   assert.equal(exclude().props.checked, true);
 });
+
+for (const inspect of [false, true]) {
+  test(`an explicit Region override survives switching sources ${inspect ? "with" : "without"} reopening Edit`, async (t) => {
+    const { root, checkbox, selectSource, submit } = await openFilters(t);
+    const edit = () => act(async () => { root.findByProps({ "aria-label": "Edit Region filter" }).props.onClick(); });
+    await edit();
+    await act(async () => { checkbox("East").props.onChange(); });
+    await act(async () => { checkbox("West").props.onChange(); });
+
+    await act(async () => { root.findByType("details").props.onToggle({ currentTarget: { open: true } }); });
+    await selectSource("East", true);
+    await selectSource("West", false);
+    assert.ok(root.findByProps({ "aria-label": "Revert Region filter" }));
+    if (inspect) {
+      await edit();
+      assert.equal(checkbox("East").props.checked, true);
+    }
+
+    await selectSource("West", true);
+    await act(async () => {
+      root.findByProps({ "aria-label": "Variant timeframe" }).props.onChange({ target: { value: "YEAR_TO_DATE" } });
+    });
+    const request = await submit();
+    assert.deepEqual(request.sourceMetricIds, ["East", "West"]);
+    assert.deepEqual(request.clauses, [{
+      fieldId: "region", selection: { mode: "VALUES", exclude: false, values: ["East"] },
+    }]);
+    assert.deepEqual(root.findAllByType("li").map(node => node.children.join("")), ["Region: East", "Region: East"]);
+  });
+}

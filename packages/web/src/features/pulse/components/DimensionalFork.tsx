@@ -323,13 +323,15 @@ export function DimensionalFork({
       !valueMode
     )
       return;
-    // An inherited selection is local to the sources that share it. Staging
-    // it would also override sources added later, even after a read-only Edit.
-    const unchanged =
-      inheritedFilter?.exclude === exclude &&
-      inheritedFilter.values.length === selectedKeys.size &&
-      inheritedFilter.values.every((value) => selectedKeys.has(value.key));
-    const next = selectedValues.length && !unchanged
+    const matchesSelection = (filter?: StagedDimensionClause) =>
+      filter?.exclude === exclude &&
+      filter.values.length === selectedKeys.size &&
+      filter.values.every((value) => selectedKeys.has(value.key));
+    // A source switch can make an explicit override match the inherited
+    // filter. Keep it on inspection, but clear it if the user edits back.
+    const staged = clauses.find((clause) => clause.fieldId === selectedField.id);
+    const override = matchesSelection(staged) || !matchesSelection(inheritedFilter);
+    const next = selectedValues.length && override
       ? upsertDimensionClause(clauses, {
           fieldId: selectedField.id,
           fieldLabel: selectedField.label,
