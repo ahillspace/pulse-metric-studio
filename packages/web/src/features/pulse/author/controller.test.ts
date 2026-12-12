@@ -327,6 +327,7 @@ test("publication invalidates once after a receipt, but not when no request was 
   connected = null;
   await store.getState().publishReviewed();
   assert.equal(invalidated.length, 1);
+  assert.equal(activeEditor(store.getState())?.publishCommandId, null);
 });
 
 test("startup restoration scopes its first page to the active connection owner", async (t) => {
@@ -908,6 +909,39 @@ test("catalog refreshes ignore older responses and source changes", async (t) =>
   assert.equal(activeEditor(store.getState())?.record.id, "b");
   assert.equal(activeEditor(store.getState())?.catalog?.datasourceLuid, "b");
 });
+
+for (const [status, code] of [[401, "tableau_connection_required"], [409, "tableau_context_changed"]] as const) {
+  test(`publication keeps its original command after ${code} interrupts a write`, async (t) => {
+    let connected: typeof session | null = session;
+    const writes: string[] = [];
+    const { store } = fixture({
+      publish: async (_id: string, { commandId }: { commandId: string }) => {
+        writes.push(commandId);
+        connected = null;
+        throw new PulseApiError("Tableau connection changed.", status, code);
+      },
+      readReceipt: async (id: string) => {
+        assert.equal(id, writes[0]);
+        return { ...receipt(id), finishedAt: null, interrupted: true };
+      },
+    }, () => connected);
+    t.after(() => store.getState().dispose());
+    await store.getState().openDraft("a");
+    await store.getState().reviewPublication();
+    await store.getState().publishReviewed();
+    assert.equal(activeEditor(store.getState())?.publishCommandId, writes[0]);
+    assert.match(activeEditor(store.getState())?.publishError ?? "", /unconfirmed/);
+    store.getState().closePreview();
+    connected = { ...session, sessionGeneration: 2 };
+    await store.getState().openDraft("a", true);
+    await store.getState().reviewPublication();
+    await store.getState().checkPublication();
+    const result = activeEditor(store.getState())?.receipt;
+    assert.equal(result?.interrupted, true);
+    assert.equal(result?.createdCount, 1);
+    assert.equal(writes.length, 1);
+  });
+}
 
 test("publication revision rejection clears approval retry state without losing edits", async (t) => {
   const { store } = fixture({

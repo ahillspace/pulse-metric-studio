@@ -824,16 +824,19 @@ export function createAuthorController(
           directoryChanged = receipt.follow.group.status === "created" || receipt.follow.group.status === "unknown";
           receivePublication(id, receipt);
         } catch (error) {
-          directoryChanged = entry.preview.followMode === "group" && (!(error instanceof PulseApiError) || error.status >= 500);
-          const message =
-            error instanceof PulseApiError
-              ? error.message
-              : `${errorMessage(error)} The response is unconfirmed. Check Activity or check this submission again before starting another publication.`;
+          // The backend rechecks the session between writes, after recording earlier creations.
+          const unconfirmed = sent && (
+            !(error instanceof PulseApiError) ||
+            error.status >= 500 ||
+            error.status === 401 ||
+            error.code === "tableau_context_changed"
+          );
+          directoryChanged = entry.preview.followMode === "group" && unconfirmed;
           update(id, {
-            publishError: message,
-            ...(error instanceof PulseApiError && error.status < 500
-              ? { publishCommandId: null }
-              : {}),
+            publishError: unconfirmed
+              ? `${errorMessage(error)} The response is unconfirmed. Check Activity or check this submission again before starting another publication.`
+              : errorMessage(error),
+            publishCommandId: unconfirmed ? commandId : null,
           });
         } finally {
           update(id, { publishBusy: false });
