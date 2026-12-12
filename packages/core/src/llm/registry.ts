@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import type {
   LlmHealthReasonCode,
   LlmModelCatalogResponse,
-  LlmModelOption,
   LlmProfilePublic,
   LlmProfileWrite,
   LlmProtocol,
@@ -57,7 +56,6 @@ export class ProviderRegistry {
   private readonly stateStore: LlmRegistryStateStore;
   private readonly providerFactory: (profile: StoredLlmProfile) => LlmProvider;
   private readonly now: () => Date;
-  private readonly modelCatalogCache = new Map<string, { fingerprint: string; loadedAt: number; models: LlmModelOption[] }>();
   private readonly shutdown = new AbortController();
   private readonly pending = new Set<Promise<unknown>>();
   private readonly profileWrites = new Map<string, Promise<unknown>>();
@@ -117,12 +115,12 @@ export class ProviderRegistry {
   async listModels(profileId: string): Promise<LlmModelCatalogResponse> {
     const profile = this.profiles().find((entry) => entry.id === profileId);
     if (!profile) throw new LlmModelCatalogError(`LLM provider profile "${profileId}" does not exist.`);
-    return this.currentModels(profile, this.providerFor(profile), true);
+    return this.currentModels(profile, this.providerFor(profile));
   }
 
   async listSetupModels(protocol: LlmProtocol = 'opencode', command?: string): Promise<LlmModelCatalogResponse> {
     const profile = this.setupProfile(protocol, command);
-    return this.currentModels(profile, this.providerFactory(profile), true);
+    return this.currentModels(profile, this.providerFactory(profile));
   }
 
   async setupStatus(protocol: LlmProtocol, command?: string): Promise<LlmProviderHealth> {
@@ -138,7 +136,7 @@ export class ProviderRegistry {
       // the environment rather than the saved store. Clear flags win here.
       const prospective = resolveLlmProfile(input, before);
       const validationProvider = this.providerFactory(prospective);
-      try { await this.assertCurrentModel(prospective, validationProvider, true); }
+      try { await this.assertCurrentModel(prospective, validationProvider); }
       finally { validationProvider.dispose?.(); }
       const saved = toPublicProfile(await writer.save(prospective));
       const after = this.profiles().find((profile) => profile.id === input.id);
@@ -155,7 +153,6 @@ export class ProviderRegistry {
       const active = this.activePreference(this.providers());
       await writer.delete(id);
       this.stateStore.deleteReadiness(id);
-      this.modelCatalogCache.delete(id);
       this.invalidateProvider(id);
       if (active === id) this.stateStore.setActive('');
     });
@@ -178,7 +175,7 @@ export class ProviderRegistry {
       throw new LlmProviderError({ code: 'provider_not_configured', message: `LLM provider profile "${id}" does not exist.`, provider: id });
     }
     const profile = this.staticProviders ? undefined : this.profiles().find((entry) => entry.id === id);
-    const health = await this.checkedProviderHealth(provider, profile, true);
+    const health = await this.checkedProviderHealth(provider, profile);
     if (health.installed === false || !health.configured || health.healthy === false) {
       this.recordResult(id, this.profileFingerprint(id, profile), 'failure', health.reasonCode, health.reason);
       throw healthError(id, health);
@@ -196,7 +193,7 @@ export class ProviderRegistry {
       throw new LlmProviderError({ code: 'provider_not_configured', message: `LLM provider profile "${id}" does not exist.`, provider: id });
     }
     const profile = this.staticProviders ? undefined : this.profiles().find((entry) => entry.id === id);
-    const initial = await this.checkedProviderHealth(provider, profile, true);
+    const initial = await this.checkedProviderHealth(provider, profile);
     const fingerprint = this.profileFingerprint(id, profile);
     if (!initial.installed || !initial.configured || initial.healthy === false) {
       this.recordResult(id, fingerprint, 'failure', initial.reasonCode, initial.reason);
@@ -244,7 +241,7 @@ export class ProviderRegistry {
       throw new LlmProviderError({ code: 'provider_not_configured', message: `LLM provider profile "${requested}" does not exist.`, provider: requested });
     }
     const profile = this.staticProviders ? undefined : this.profiles().find((entry) => entry.id === requested);
-    const health = await this.checkedProviderHealth(provider, profile, true, true);
+    const health = await this.checkedProviderHealth(provider, profile, true);
     const fingerprint = this.profileFingerprint(requested, profile);
     if (health.installed === false || !health.configured || health.healthy === false) {
       this.recordResult(requested, fingerprint, 'failure', health.reasonCode, health.reason);
@@ -419,11 +416,11 @@ export class ProviderRegistry {
     return resolveLlmProfile({ id: `${protocol}-setup`, label: protocol, protocol, model: '', command: command?.trim() || commands[protocol], authMode: protocol === 'opencode' ? 'none' : 'local-account' });
   }
 
-  private async checkedProviderHealth(provider: LlmProvider, profile?: StoredLlmProfile, refreshCatalog = false, selection = false): Promise<LlmProviderHealth> {
+  private async checkedProviderHealth(provider: LlmProvider, profile?: StoredLlmProfile, selection = false): Promise<LlmProviderHealth> {
     const health = await this.runOperation(signal => selection && provider.getSelectionHealth ? provider.getSelectionHealth(signal) : providerHealth(provider, signal));
     if (!profile || !provider.listModels || !health.installed || !health.configured || health.healthy === false) return health;
     try {
-      await this.assertCurrentModel(profile, provider, refreshCatalog);
+      await this.assertCurrentModel(profile, provider);
       return health;
     } catch (error) {
       return { ...health, configured: false, healthy: false,
@@ -433,23 +430,17 @@ export class ProviderRegistry {
     }
   }
 
-  private async assertCurrentModel(profile: StoredLlmProfile, provider: LlmProvider, refresh = false): Promise<void> {
+  private async assertCurrentModel(profile: StoredLlmProfile, provider: LlmProvider): Promise<void> {
     const model = profile.model.trim();
     if (!model) throw new LlmModelCatalogError(provider.listModels ? `Select a model from the current ${profile.label} model catalog.` : 'Enter an explicit model ID.');
     if (!provider.listModels) return;
-    const catalog = await this.currentModels(profile, provider, refresh);
+    const catalog = await this.currentModels(profile, provider);
     if (!catalog.models.some(candidate => candidate.id === model)) throw new LlmModelCatalogError(`${profile.label} model "${model}" is not available in the current model catalog.`);
   }
 
-  private async currentModels(profile: StoredLlmProfile, provider: LlmProvider, refresh: boolean): Promise<LlmModelCatalogResponse> {
+  private async currentModels(profile: StoredLlmProfile, provider: LlmProvider): Promise<LlmModelCatalogResponse> {
     if (!provider.listModels) return { provider: profile.protocol, source: 'manual', selection: 'manual', models: [] };
-    const fingerprint = this.profileFingerprint(profile.id, profile);
-    const cached = this.modelCatalogCache.get(profile.id);
-    let models = cached?.fingerprint === fingerprint && this.now().getTime() - cached.loadedAt < 60_000 && !refresh ? cached.models : undefined;
-    if (!models) {
-      models = await this.runOperation(signal => provider.listModels!(signal));
-      this.modelCatalogCache.set(profile.id, { fingerprint, loadedAt: this.now().getTime(), models });
-    }
+    const models = await this.runOperation(signal => provider.listModels!(signal));
     return { provider: profile.protocol, source: 'provider', selection: 'catalog', models };
   }
 
