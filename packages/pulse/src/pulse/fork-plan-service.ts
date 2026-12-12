@@ -21,6 +21,7 @@ import {
   type CatalogField,
   type DatasourceCatalog,
 } from '@pulse-metric-studio/shared';
+import { isRecord, mapWithConcurrency } from '../application/registry-collections.js';
 import { mutationMetadata, latestThrottle } from '../application/mutation-metadata.js';
 import { exactMetricVariant } from '../application/inventory.js';
 import { patchPulseInventory, beginInventoryMutation, endInventoryMutation, resolveInventoryMutationBase } from '../application/inventory-snapshots.js';
@@ -137,62 +138,42 @@ export class PulseForkPlanService {
     const admittedSnapshotId = request.snapshotId && commandOwner ? resolveInventoryMutationBase(session, commandOwner, request.snapshotId) : undefined;
     const admittedSequence = admittedSnapshotId && commandOwner ? beginInventoryMutation(session, commandOwner, admittedSnapshotId) : undefined;
     try {
-    let sourceContext: SourceContext | undefined;
-    const resolved: ResolvedSource[] = [];
-    const failures: FailedResult[] = [];
-
-    let sourceOutcomes: Array<ResolvedSource | FailedResult>;
+    let sourceContext: SourceContext;
+    let failures: FailedResult[];
     try {
-      sourceContext = await resolveSourceContext(session, request.sourceMetricIds, request, this.dependencies, this.dependencies === defaultDependencies ? defaultSourceNamespace : this.dependencies);
-      sourceOutcomes = [...sourceContext.sources, ...sourceContext.failures.map(failure => { rethrowAuth(failure.error); return failedResult(failure.metricId, failure.error, failure.error instanceof TableauError); })];
+      sourceContext = await resolveSourceContext(
+        session,
+        request.sourceMetricIds,
+        request,
+        this.dependencies,
+        this.dependencies === defaultDependencies ? defaultSourceNamespace : this.dependencies,
+      );
+      failures = sourceContext.failures.map(({ metricId, error }) => {
+        rethrowAuth(error);
+        return failedResult(metricId, error, error instanceof TableauError);
+      });
     } catch (error) {
       rethrowAuth(error);
-      sourceOutcomes = request.sourceMetricIds.map(id => failedResult(id, error, error instanceof TableauError));
+      return summarize(request.sourceMetricIds.map(id => failedResult(id, error, error instanceof TableauError)));
     }
 
-    for (const outcome of sourceOutcomes) {
-      if ('result' in outcome) failures.push(outcome);
-      else resolved.push(outcome);
-    }
-
+    const resolved = sourceContext.sources;
     if (resolved.length === 0) return summarize(failures);
 
-
-    const datasourceLuids = [
-      ...new Set(resolved.map((source) => source.datasourceLuid)),
-    ];
+    // Source resolution already requires a single datasource for the entire selection.
     const expectedDatasource =
       isRecord(input) && isRecord(input.context)
         ? input.context.datasourceLuid
         : undefined;
-    if (
-      expectedDatasource !== undefined &&
-      datasourceLuids.some((id) => id !== expectedDatasource)
-    ) {
+    if (expectedDatasource !== undefined && resolved[0]!.datasourceLuid !== expectedDatasource) {
       throw new PulseForkPlanError(
         'Source metrics do not belong to the selected datasource.',
       );
     }
-    if (datasourceLuids.length !== 1) {
-      const error = new Error(
-        'Selected source metrics must use the same datasource.',
-      );
-      failures.push(
-        ...resolved.map((source) =>
-          failedResult(source.metricId, error, false),
-        ),
-      );
-      return summarize(failures);
-    }
 
     let clauses: ResolvedClause[];
     try {
-      clauses = await this.resolveClauses(
-        session,
-        datasourceLuids[0]!,
-        resolved,
-        request, sourceContext,
-      );
+      clauses = await this.resolveClauses(session, sourceContext, request);
     } catch (error) {
       rethrowAuth(error);
       const providerFailure = error instanceof TableauError;
@@ -358,13 +339,13 @@ export class PulseForkPlanService {
 
   private async resolveClauses(
     session: TableauSession,
-    datasourceLuid: string,
-    sources: ResolvedSource[],
+    sourceContext: SourceContext,
     request: PulseForkPlanRequestV1,
-    sourceContext?: SourceContext,
   ): Promise<ResolvedClause[]> {
     if (request.clauses.length === 0) return [];
-    const catalog = sourceContext ? await resolveSourceCatalog(session, sourceContext, this.dependencies) : await withTableauOperation('fork_catalog', () => this.dependencies.getCatalog(session, datasourceLuid));
+    const catalog = await resolveSourceCatalog(session, sourceContext, this.dependencies);
+    const { sources } = sourceContext;
+    const datasourceLuid = sources[0]!.datasourceLuid;
     if (catalog.source !== 'vds') {
       throw new Error(
         vdsCatalogFailureMessage(catalog),
@@ -750,35 +731,12 @@ function stableValue(value: unknown): unknown {
   );
 }
 
-async function mapWithConcurrency<T, R>(
-  values: T[],
-  concurrency: number,
-  worker: (value: T) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = new Array(values.length);
-  let nextIndex = 0;
-  async function run(): Promise<void> {
-    while (nextIndex < values.length) {
-      const index = nextIndex++;
-      results[index] = await worker(values[index]!);
-    }
-  }
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, values.length) }, run),
-  );
-  return results;
-}
-
 function rethrowAuth(error: unknown): void {
   if (error instanceof TableauError && error.kind === 'auth') throw error;
 }
 
 function invalidRequest(message: string): PulseForkPlanError {
   return new PulseForkPlanError(message);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function isUnsent(error: unknown): boolean { return error !== null && typeof error === 'object' && 'sent' in error && error.sent === false; }
