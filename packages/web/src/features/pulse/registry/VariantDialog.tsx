@@ -105,7 +105,10 @@ export function VariantDialog({
   const sourceKeyRef = useRef(sourceKey);
   sourceKeyRef.current = sourceKey;
   // Eligible fields belong to one source selection; drop them when it changes.
-  useEffect(() => setFields([]), [sourceKey]);
+  useEffect(() => {
+    setFields([]);
+    setCompatibility("");
+  }, [sourceKey]);
   const changeClauses = useCallback(
     (clauses: StagedDimensionClause[]) =>
       setPlan((current) => ({ ...current, clauses })),
@@ -145,13 +148,13 @@ export function VariantDialog({
       .toLowerCase()
       .includes(query.toLowerCase()),
   );
+  const dimensionsUnresolved = plan.clauses.length > 0 && compatibility !== sourceKey;
   const reason =
     (cooldown ? "Wait for the Tableau request limit before creating variants." : null) || filterState ||
     getForkDisabledReason({
       selectedCount: selected.length,
       hasChanges: variantHasChanges(plan, metrics, fields),
-      dimensionsUnresolved:
-        plan.clauses.length > 0 && compatibility !== sourceKey,
+      dimensionsUnresolved,
       busy,
     });
   const preview = variantPreview(metrics, plan, fields);
@@ -337,7 +340,9 @@ export function VariantDialog({
                   )}
                   {metric.timeframe}
                 </p>
-                {metric.filters.length > 0 ? (
+                {dimensionsUnresolved ? (
+                  <small>{filterState || "Checking filter compatibility..."}</small>
+                ) : metric.filters.length > 0 ? (
                   <ul>
                     {metric.filters.map((filter) => (
                       <li key={filter}>{filter}</li>

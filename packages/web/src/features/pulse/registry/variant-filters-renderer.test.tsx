@@ -13,6 +13,10 @@ const metrics = ["West", "East"].map((region) => ({
   filters: [{ field: "Region", operator: "OPERATOR_EQUAL", categorical_values: [{ string_value: region }] }],
 }));
 
+const regionFields = {
+  fields: [{ id: "region", name: "Region", label: "Region", dataType: "STRING", table: "Orders" }],
+};
+
 async function openFilters(
   t: TestContext,
   sources = metrics,
@@ -36,9 +40,7 @@ async function openFilters(
     }
   });
 
-  t.mock.method(pulseDimensionalForkApi, "fields", async () => ({
-    fields: [{ id: "region", name: "Region", label: "Region", dataType: "STRING", table: "Orders" }],
-  }));
+  const fields = t.mock.method(pulseDimensionalForkApi, "fields", async () => regionFields);
   t.mock.method(pulseDimensionalForkApi, "count", count);
   t.mock.method(pulseDimensionalForkApi, "values", async () => ({
     fieldId: "region", truncated: false,
@@ -56,6 +58,7 @@ async function openFilters(
   });
   return {
     root,
+    fields,
     checkbox: (label: string) => root.findByProps({ "aria-label": "Dimension values" })
       .find(node => node.type === "span" && node.children.includes(label)).parent!.findByType("input"),
     selectSource: (id: string, checked: boolean) => act(async () => {
@@ -152,5 +155,39 @@ for (const inspect of [false, true]) {
       fieldId: "region", selection: { mode: "VALUES", exclude: false, values: ["East"] },
     }]);
     assert.deepEqual(root.findAllByType("li").map(node => node.children.join("")), ["Region: East", "Region: East"]);
+  });
+}
+
+for (const outcome of ["compatible", "incompatible", "failed"] as const) {
+  test(`variant preview waits for source filter compatibility (${outcome})`, async (t) => {
+    const { root, fields, checkbox, selectSource } = await openFilters(t);
+    const preview = root.findByProps({ "aria-label": "Variant preview" });
+    const rows = () => preview.findAllByType("article").map(article =>
+      article.findAll(node => node.type === "li" || node.type === "small").map(node => node.children.join("")),
+    );
+    await act(async () => { root.findByProps({ "aria-label": "Edit Region filter" }).props.onClick(); });
+    await act(async () => { checkbox("East").props.onChange(); });
+    await act(async () => { checkbox("West").props.onChange(); });
+    assert.deepEqual(rows(), [["Region: East"]]);
+
+    const lookup = deferred<typeof regionFields>();
+    fields.mock.mockImplementation(() => lookup.promise);
+    await selectSource("East", true);
+    assert.deepEqual(rows(), [["Loading filter fields..."], ["Loading filter fields..."]]);
+    assert.equal(root.findByProps({ className: "btn primary" }).props.disabled, true);
+
+    if (outcome === "failed") {
+      // Returning to the previous selection still needs a fresh field lookup.
+      await selectSource("East", false);
+      await act(async () => { lookup.reject(new Error("Fields unavailable")); });
+      assert.deepEqual(rows(), [["Filter fields could not load."]]);
+      assert.equal(root.findByProps({ className: "btn primary" }).props.disabled, true);
+      return;
+    }
+
+    await act(async () => { lookup.resolve(outcome === "compatible" ? regionFields : { fields: [] }); });
+    assert.deepEqual(rows(), outcome === "compatible"
+      ? [["Region: East"], ["Region: East"]] : [["Region: West"], ["Region: East"]]);
+    assert.equal(root.findByProps({ className: "btn primary" }).props.disabled, outcome === "incompatible");
   });
 }
