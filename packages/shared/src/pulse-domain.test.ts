@@ -104,6 +104,28 @@ test('proposal preserves locks and never trusts persisted aggregate eligibility'
   );
 });
 
+test('review and acceptance keep catalog-required aggregation despite assistant overrides', () => {
+  for (const op of ['ADD_METRIC', 'MODIFY_METRIC'] as const) {
+    const base = emptyPulseDocument();
+    if (op === 'MODIFY_METRIC') base.metrics.Sales = defaultPulseMetric(catalog, 'Sales')!;
+    const candidate = applyPulseProposal(base, [
+      { op, fieldId: 'Sales', aggregation: 'AVERAGE', cumulative: true, description: 'Updated' },
+    ], catalog);
+    const reviewed = candidate.metrics.Sales!;
+    assert.equal(reviewed.aggregation, 'USER');
+    assert.equal(reviewed.cumulative, false);
+    assert.equal(reviewed.description, 'Updated');
+    assert.deepEqual(mergePulseProposal(base, candidate, base).document.metrics.Sales, reviewed);
+    assert.equal(reconcilePulseMetric(catalog, reviewed).aggregation, reviewed.aggregation);
+  }
+
+  const ordinary = { ...catalog, measures: [{ ...catalog.measures[0]!, requiresUserAgg: false }] };
+  const candidate = applyPulseProposal(emptyPulseDocument(), [
+    { op: 'ADD_METRIC', fieldId: 'Sales', aggregation: 'USER' },
+  ], ordinary);
+  assert.equal(candidate.metrics.Sales!.aggregation, 'SUM');
+});
+
 test('three-way proposal merges compatible edits while retaining manual locks and removals', () => {
   const base = emptyPulseDocument();
   base.metrics.Sales = defaultPulseMetric(catalog, 'Sales')!;

@@ -71,9 +71,10 @@ function disablesCumulative(change: Partial<PulseMetricDraft>): boolean {
 export function enforceMetricConstraints(
   metric: MetricSelection,
 ): MetricSelection {
-  return metric.requiresUserAgg || disablesCumulative(metric)
-    ? { ...metric, cumulative: false }
-    : metric;
+  if (metric.requiresUserAgg)
+    return { ...metric, aggregation: "USER", cumulative: false };
+  if (metric.aggregation === "USER") metric = { ...metric, aggregation: "SUM" };
+  return disablesCumulative(metric) ? { ...metric, cumulative: false } : metric;
 }
 
 export function applyMetricOperation(
@@ -132,17 +133,10 @@ export function reconcileMetricWithCatalog(
 ): MetricSelection {
   const field = currentCatalogField(catalog, metric.fieldId);
   if (!field) return metric;
-  const requiresUserAgg = Boolean(field.requiresUserAgg);
-  const aggregation = requiresUserAgg
-    ? "USER"
-    : metric.aggregation === "USER"
-      ? "SUM"
-      : metric.aggregation;
   return enforceMetricConstraints({
     ...metric,
     fieldLabel: field.label,
-    requiresUserAgg,
-    aggregation,
+    requiresUserAgg: Boolean(field.requiresUserAgg),
   });
 }
 
