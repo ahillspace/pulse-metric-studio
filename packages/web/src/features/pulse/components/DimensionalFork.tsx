@@ -267,7 +267,11 @@ export function DimensionalFork({
     mode: valueMode ?? "fetch-all",
     truncated,
   });
-  const selectedValues = selectedProviderValues(knownValues, selectedKeys);
+  // Local search changes visible rows without restaging a large selection.
+  const selectedValues = useMemo(
+    () => selectedProviderValues(knownValues, selectedKeys),
+    [knownValues, selectedKeys],
+  );
   const selectedField = fields.find((field) => field.id === fieldId);
   // Including or excluding the only member of a dimension either changes
   // nothing or empties the metric, so such a field cannot scope a variant.
