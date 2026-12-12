@@ -188,7 +188,7 @@ export async function resolveDefaultMetricId(
   attempts = 6,
 ): Promise<string | null> {
   let lastFailure: unknown;
-  const inspected = new Map<string, 'variant' | 'unflagged'>();
+  const inspected = new Map<string, DefaultMetricEvidence>();
   const siteId = session.siteId;
   for (let i = 0; i < attempts; i++) {
     if (i > 0) await sleep(1200 * i);
@@ -211,6 +211,7 @@ export async function resolveDefaultMetricId(
 
 // Bound detail requests even when a large inventory omits every default flag.
 const DEFAULT_METRIC_DETAILS_PER_POLL = 5;
+type DefaultMetricEvidence = 'variant' | 'unflagged' | 'incomplete';
 
 function assertPublicationMetric(metric: PulseExactMetric, id: string, definitionId: string, siteId: string): void {
   const matches = (expected: string, ...ids: unknown[]) => ids.every(value => value === undefined || value === expected);
@@ -228,7 +229,7 @@ async function findDefaultMetric(
   metrics: PulseExactMetric[],
   definitionId: string,
   siteId: string,
-  inspected: Map<string, 'variant' | 'unflagged'>,
+  inspected: Map<string, DefaultMetricEvidence>,
 ): Promise<string | null> {
   // Later summaries can omit flags that Tableau already supplied.
   for (const metric of metrics) {
@@ -238,14 +239,15 @@ async function findDefaultMetric(
   if (defaults.length > 1) return null;
   const explicit = defaults.length === 1;
   const candidates = explicit ? defaults : metrics.filter(metric => metric.is_default === undefined);
-  const unflagged: string[] = [];
+  const unresolved: string[] = [];
   let reads = 0;
   for (const candidate of candidates) {
     const id = stringValue(candidate.id ?? candidate.metadata?.id);
     assertPublicationMetric(candidate, id, definitionId, siteId);
-    let specification = metricSpecification(candidate);
+    const specification = metricSpecification(candidate);
+    let monthToDate = isMonthToDate(specification);
     if (hasDimensionFilters(specification) ||
-        (!explicit && candidates.length > 1 && specification?.measurement_period && !isMonthToDate(specification))) {
+        (!explicit && candidates.length > 1 && monthToDate === false)) {
       inspected.set(id, 'variant');
       continue;
     }
@@ -253,11 +255,11 @@ async function findDefaultMetric(
     // Retain evidence across a bounded scan, without letting it override new explicit flags.
     const previous = inspected.get(id);
     if (!explicit && previous) {
-      if (previous === 'unflagged') unflagged.push(id);
+      if (previous !== 'variant') unresolved.push(id);
       continue;
     }
     let detail: PulseExactMetric | undefined;
-    if (!explicit || !specification?.measurement_period) {
+    if (!explicit || monthToDate === undefined) {
       if (reads >= DEFAULT_METRIC_DETAILS_PER_POLL) return null;
       reads++;
       detail = await getPulseMetric(session, id);
@@ -267,10 +269,15 @@ async function findDefaultMetric(
         inspected.set(id, 'variant');
         continue;
       }
-      if (exact?.measurement_period) specification = exact;
+      if (exact?.measurement_period) monthToDate = isMonthToDate(exact);
     }
     const confirmed = candidate.is_default === true || detail?.is_default === true;
-    if (!isMonthToDate(specification)) {
+    if (monthToDate === undefined) {
+      inspected.set(id, 'incomplete');
+      unresolved.push(id);
+      continue;
+    }
+    if (!monthToDate) {
       if (!confirmed && candidates.length > 1) {
         inspected.set(id, 'variant');
         continue;
@@ -281,12 +288,13 @@ async function findDefaultMetric(
     }
     if (confirmed) return id;
     inspected.set(id, 'unflagged');
-    unflagged.push(id);
+    unresolved.push(id);
   }
-  // A completed scan can refresh ambiguous details on the next poll.
-  for (const id of unflagged) inspected.delete(id);
-  // Older responses can omit the flag on both reads. Never break a tie by list order.
-  return unflagged.length === 1 ? unflagged[0]! : null;
+  // Only a sole, verified month-to-date candidate can use the missing-flag fallback.
+  const [only] = unresolved;
+  const fallback = unresolved.length === 1 && only && inspected.get(only) === 'unflagged' ? only : null;
+  for (const id of unresolved) inspected.delete(id);
+  return fallback;
 }
 
 class UnexpectedDefaultMetricError extends Error {}
@@ -301,10 +309,10 @@ function hasDimensionFilters(specification: Record<string, unknown> | null): boo
   return Array.isArray(specification?.filters) && specification.filters.length > 0;
 }
 
-function isMonthToDate(specification: unknown): boolean {
-  if (!isRecord(specification) || !isRecord(specification.measurement_period)) return false;
-  return specification.measurement_period.granularity === 'GRANULARITY_BY_MONTH'
-    && specification.measurement_period.range === 'RANGE_CURRENT_PARTIAL';
+function isMonthToDate(specification: Record<string, unknown> | null): boolean | undefined {
+  const period = specification?.measurement_period;
+  if (!isRecord(period) || !stringValue(period.granularity) || !stringValue(period.range)) return undefined;
+  return period.granularity === 'GRANULARITY_BY_MONTH' && period.range === 'RANGE_CURRENT_PARTIAL';
 }
 
 export interface ForkResult {

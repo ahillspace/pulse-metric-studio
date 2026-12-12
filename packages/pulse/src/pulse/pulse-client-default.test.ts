@@ -230,6 +230,39 @@ test('yearly details do not consume the next poll before an identifier-only defa
   assert.deepEqual(details, ['0', '1', '2', '3', '4', '5']);
 });
 
+test('a partial measurement period alongside a dimensional variant requires exact detail', async () => {
+  globalThis.fetch = async input => Response.json(String(input).endsWith('/metrics/primary')
+    ? { metric: { id: 'primary', is_default: true, specification: monthToDate } }
+    : { metrics: [
+      { id: 'variant', specification: regional },
+      { id: 'primary', specification: { measurement_period: { granularity: 'GRANULARITY_BY_MONTH' } } },
+    ] });
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 1), 'primary');
+});
+
+test('a later poll can confirm a previously incomplete candidate', async () => {
+  let polls = 0;
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/metrics')) return Response.json({ metrics: ++polls === 1
+      ? [{ id: 'A' }, { id: 'B' }]
+      : [{ id: 'A', specification: monthToDate }] });
+    if (path.endsWith('/B')) return Response.json({ metric: { id: 'B', is_default: false } });
+    return Response.json({ metric: polls === 1 ? { id: 'A' } : { id: 'A', is_default: true, specification: monthToDate } });
+  };
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 2), 'A');
+  assert.equal(polls, 2);
+});
+
+test('an incomplete candidate prevents guessing that another unflagged metric is the default', async () => {
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/metrics')) return Response.json({ metrics: [{ id: 'A' }, { id: 'B', specification: monthToDate }] });
+    return Response.json({ metric: { id: path.split('/').at(-1) } });
+  };
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 1), null);
+});
+
 test('unexpected provider timeframe is reported without creating another metric', async () => {
   globalThis.fetch = async (_input, init) => {
     assert.notEqual(init?.method, 'POST');
