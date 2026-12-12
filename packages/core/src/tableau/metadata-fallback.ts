@@ -210,15 +210,13 @@ function listReferencedFieldNames(prepped: string): Set<string> {
   return names;
 }
 
-/** Tableau-internal metadata records that cannot be Pulse fields. */
-function getInternalFieldReason(node: GraphqlNode): string | null {
+function directExclusionReason(node: GraphqlNode, prepped: string): FieldExclusionReason | null {
   const fqn = String(node.fullyQualifiedName || '');
-  const fqnLower = fqn.toLowerCase();
-  const dataType = String(node.dataType || '').toUpperCase();
-  if (fqnLower.includes('__tableau_internal_object_id__')) return 'object-id';
-  if (dataType === 'TABLE') return 'table-ref';
-  if (/^\[__[^\]]+__\](?:\.\[.*\])?$/i.test(fqn)) return 'internal-namespace';
-  if (/\[__[^\]]+__\]/i.test(fqn)) return 'internal-namespace';
+  if (fqn.toLowerCase().includes('__tableau_internal_object_id__') ||
+    String(node.dataType || '').toUpperCase() === 'TABLE' ||
+    /\[__[^\]]+__\]/i.test(fqn)) return 'internal';
+  if (isTableCalcFormula(node.formula)) return 'table_calc';
+  if (node.formula && detectBlendedRef(prepped)) return 'blend_ref';
   return null;
 }
 
@@ -249,14 +247,9 @@ interface Analysis {
   node: GraphqlNode;
   graphName: string;
   isCalc: boolean;
-  internalReason: string | null;
-  isTableCalc: boolean;
-  isBlendedCalc: boolean;
-  directRequiresUserAgg: boolean;
+  exclusionReason: FieldExclusionReason | null;
   referencedNames: Set<string>;
   aggregateReferencedNames: Set<string>;
-  disallowed: boolean;
-  disallowReason: FieldExclusionReason | null;
   requiresUserAgg: boolean;
 }
 
@@ -270,19 +263,13 @@ export function classifyGraphqlNodes(nodes: GraphqlNode[]): VdsField[] {
     .map((node) => {
       const isCalc = !!node.formula;
       const prepped = isCalc ? prepareFormulaForScan(node.formula, true) : '';
-      const internalReason = getInternalFieldReason(node);
       return {
         node,
         graphName: String(node.name ?? ''),
         isCalc,
-        internalReason,
-        isTableCalc: isTableCalcFormula(node.formula),
-        isBlendedCalc: isCalc && detectBlendedRef(prepped),
-        directRequiresUserAgg: requiresUserAggFromFormula(node.formula),
+        exclusionReason: directExclusionReason(node, prepped),
         referencedNames: isCalc ? listReferencedFieldNames(prepped) : new Set<string>(),
         aggregateReferencedNames: isCalc ? listReferencedFieldNames(stripCurlyBlocks(prepped)) : new Set<string>(),
-        disallowed: false,
-        disallowReason: null as FieldExclusionReason | null,
         requiresUserAgg: false,
       };
     });
@@ -296,27 +283,19 @@ export function classifyGraphqlNodes(nodes: GraphqlNode[]): VdsField[] {
     nameToEntries.set(entry.graphName, list);
   }
 
-  // Pass 1: disallowed propagation (seeds: internal, table calc, blend).
-  for (const entry of analysis) {
-    if (entry.internalReason) { entry.disallowed = true; entry.disallowReason = 'internal'; }
-    else if (entry.isTableCalc) { entry.disallowed = true; entry.disallowReason = 'table_calc'; }
-    else if (entry.isBlendedCalc) { entry.disallowed = true; entry.disallowReason = 'blend_ref'; }
-  }
+  // Pass 1: propagate exclusions through all references, including those inside LODs.
   const maxPasses = analysis.filter((e) => e.isCalc).length + 1;
   for (let pass = 0; pass < maxPasses; pass++) {
     let changed = false;
     for (const entry of analysis) {
-      if (entry.disallowed || !entry.isCalc) continue;
+      if (entry.exclusionReason || !entry.isCalc) continue;
       for (const refName of entry.referencedNames) {
         const candidates = nameToEntries.get(refName);
         if (!candidates) continue;
-        // Conservative: if ANY same-named field is disallowed, taint this one,
-        // carrying the reason forward so a calc wrapping a table calc reads as
-        // table_calc (not an untyped "tainted").
-        const bad = candidates.find((c) => c.disallowed);
-        if (bad) {
-          entry.disallowed = true;
-          entry.disallowReason = bad.disallowReason ?? 'table_calc';
+        // Any excluded field with this name excludes the calculation. Keep the first reason.
+        const reason = candidates.find((c) => c.exclusionReason)?.exclusionReason;
+        if (reason) {
+          entry.exclusionReason = reason;
           changed = true;
           break;
         }
@@ -327,16 +306,16 @@ export function classifyGraphqlNodes(nodes: GraphqlNode[]): VdsField[] {
 
   // Pass 2: requiresUserAgg propagation among allowed fields.
   for (const entry of analysis) {
-    if (!entry.disallowed) entry.requiresUserAgg = entry.directRequiresUserAgg;
+    if (!entry.exclusionReason) entry.requiresUserAgg = requiresUserAggFromFormula(entry.node.formula);
   }
   for (let pass = 0; pass < maxPasses; pass++) {
     let changed = false;
     for (const entry of analysis) {
-      if (entry.disallowed || !entry.isCalc || entry.requiresUserAgg) continue;
+      if (entry.exclusionReason || !entry.isCalc || entry.requiresUserAgg) continue;
       for (const refName of entry.aggregateReferencedNames) {
         const candidates = nameToEntries.get(refName);
         if (!candidates) continue;
-        if (candidates.some((c) => !c.disallowed && c.requiresUserAgg)) {
+        if (candidates.some((c) => c.requiresUserAgg)) {
           entry.requiresUserAgg = true;
           changed = true;
           break;
@@ -358,7 +337,7 @@ export function classifyGraphqlNodes(nodes: GraphqlNode[]): VdsField[] {
     formula: entry.node.formula ?? null,
     role: entry.node.role === 'MEASURE' ? 'MEASURE' : 'DIMENSION',
     logicalTableId: null,
-    exclusionHint: entry.disallowed ? entry.disallowReason : null,
+    exclusionHint: entry.exclusionReason,
     requiresUserAggHint: entry.requiresUserAgg,
   }));
 }
