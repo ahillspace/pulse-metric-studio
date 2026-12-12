@@ -60,13 +60,18 @@ const EDITABLE = [
   "minGranularity",
 ] as const satisfies ReadonlyArray<keyof MetricSelection>;
 
+function disablesCumulative(change: Partial<PulseMetricDraft>): boolean {
+  return (
+    (change.aggregation !== undefined && change.aggregation !== "SUM") ||
+    change.format === "PERCENT" ||
+    change.temporality === "LATEST"
+  );
+}
+
 export function enforceMetricConstraints(
   metric: MetricSelection,
 ): MetricSelection {
-  return metric.requiresUserAgg ||
-    metric.aggregation !== "SUM" ||
-    metric.format === "PERCENT" ||
-    metric.temporality === "LATEST"
+  return metric.requiresUserAgg || disablesCumulative(metric)
     ? { ...metric, cumulative: false }
     : metric;
 }
@@ -81,8 +86,10 @@ export function applyMetricOperation(
     ),
   );
   const patch: Partial<MetricSelection> = {};
+  const keepCumulative = base.cumulative && locks.has("cumulative");
   for (const key of EDITABLE) {
     if (locks.has(key) || op[key] === undefined) continue;
+    if (keepCumulative && disablesCumulative({ [key]: op[key] })) continue;
     if (key === "minGranularity")
       patch.minGranularity = GRANULARITY[op.minGranularity!];
     else Object.assign(patch, { [key]: op[key] });
@@ -371,17 +378,24 @@ export function mergePulseProposal(
         kind === "metrics"
           ? new Set(current.metrics[id]!.locks)
           : new Set<string>();
+      const keepCumulative =
+        currentValues.cumulative === true &&
+        (locks.has("cumulative") || beforeValues.cumulative !== true);
       for (const [key, value] of Object.entries(suggested)) {
         if (key === "locks" || equal(beforeValues[key], value)) continue;
         const protectedRemoval =
           key === "active" && value === false && locks.size > 0;
         const manuallyChanged = !equal(currentValues[key], beforeValues[key]);
-        if (locks.has(key) || protectedRemoval || manuallyChanged) {
+        const change = { [key]: value };
+        if (
+          locks.has(key) || protectedRemoval || manuallyChanged ||
+          (keepCumulative && disablesCumulative(change))
+        ) {
           if (!equal(currentValues[key], value))
             skipped.push(`${kind}.${id}.${key}`);
           continue;
         }
-        Object.assign(document[kind][id]!, { [key]: value });
+        Object.assign(document[kind][id]!, change);
       }
       if (kind === "metrics") {
         const metric = document.metrics[id]!;

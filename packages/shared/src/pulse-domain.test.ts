@@ -124,6 +124,36 @@ test('three-way proposal merges compatible edits while retaining manual locks an
 });
 
 
+test('proposals keep a protected cumulative choice and apply unrelated suggestions', () => {
+  const fields = { ...catalog, measures: [{ ...catalog.measures[0]!, requiresUserAgg: false }] };
+  const base = emptyPulseDocument();
+  base.metrics.Sales = defaultPulseMetric(fields, 'Sales')!;
+  const changes = [
+    { aggregation: 'AVERAGE', format: 'CURRENCY' },
+    { format: 'PERCENT' },
+  ] as const;
+  for (const change of changes) {
+    const op = { op: 'MODIFY_METRIC' as const, fieldId: 'Sales', description: 'Updated', ...change };
+    const candidate = applyPulseProposal(base, [op], fields);
+    const current = structuredClone(base);
+    current.metrics.Sales!.cumulative = true;
+    current.metrics.Sales!.locks = ['cumulative'];
+    const merged = mergePulseProposal(base, candidate, current);
+    const expected = {
+      ...current.metrics.Sales!,
+      description: 'Updated',
+      format: change.format === 'PERCENT' ? 'NUMBER' : 'CURRENCY',
+    };
+    assert.deepEqual(merged.document.metrics.Sales, expected);
+    assert.deepEqual(merged.skipped, [change.format === 'PERCENT' ? 'metrics.Sales.format' : 'metrics.Sales.aggregation']);
+    assert.deepEqual(applyPulseProposal(current, [op], fields).metrics.Sales, expected);
+
+    current.metrics.Sales!.locks = [];
+    assert.equal(mergePulseProposal(base, candidate, current).document.metrics.Sales!.cumulative, true);
+    assert.equal(applyPulseProposal(current, [op], fields).metrics.Sales!.cumulative, false);
+  }
+});
+
 test('new authoring metrics have an explicit daily minimum and over-time data mode', () => {
   const metric = defaultPulseMetric(catalog, 'Sales')!;
   assert.equal(metric.minGranularity, 'DAY');
