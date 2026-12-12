@@ -745,30 +745,7 @@ const USER_LIST_PAGE_SIZE = 1000;
 export async function listTableauGroups(
   session: TableauSession,
 ): Promise<Array<{ id: string; name: string }>> {
-  const out: Array<{ id: string; name: string }> = [];
-  let pageNumber = 1;
-  for (;;) {
-    let data: unknown;
-    try {
-      data = await getJson<unknown>(
-        session,
-        apiPath(session, `/sites/${encodeURIComponent(session.siteId)}/groups?pageSize=${GROUP_LIST_PAGE_SIZE}&pageNumber=${pageNumber}`),
-      );
-    } catch (error) {
-      if (isPastEndError(error)) break;
-      throw error;
-    }
-    const records = restCollectionRecords(data, 'groups', 'group');
-    for (const record of records) {
-      const id = stringValue(record.id ?? record.luid);
-      const name = stringValue(record.name);
-      if (!id || !name) throw unsupportedContract('group directory record', record);
-      out.push({ id, name });
-    }
-    if (records.length < GROUP_LIST_PAGE_SIZE) break;
-    pageNumber++;
-  }
-  return out;
+  return listTableauDirectory(session, 'group', GROUP_LIST_PAGE_SIZE);
 }
 
 /**
@@ -783,29 +760,39 @@ export async function listTableauUsers(
   opts: { pageSize?: number } = {},
 ): Promise<Array<{ id: string; name: string }>> {
   const pageSize = Math.max(1, Math.trunc(opts.pageSize ?? USER_LIST_PAGE_SIZE));
-  const users: Array<{ id: string; name: string }> = [];
+  return listTableauDirectory(session, 'user', pageSize);
+}
+
+async function listTableauDirectory(
+  session: TableauSession,
+  kind: 'group' | 'user',
+  pageSize: number,
+): Promise<Array<{ id: string; name: string }>> {
+  const plural = kind + 's';
+  const entries: Array<{ id: string; name: string }> = [];
   let pageNumber = 1;
   for (;;) {
     let data: unknown;
     try {
       data = await getJson<unknown>(
         session,
-        apiPath(session, `/sites/${encodeURIComponent(session.siteId)}/users?pageSize=${pageSize}&pageNumber=${pageNumber}`),
+        apiPath(session, `/sites/${encodeURIComponent(session.siteId)}/${plural}?pageSize=${pageSize}&pageNumber=${pageNumber}`),
       );
     } catch (error) {
       if (isPastEndError(error)) break;
       throw error;
     }
-    const records = restCollectionRecords(data, 'users', 'user');
+    const records = restCollectionRecords(data, plural, kind);
     for (const record of records) {
       const id = stringValue(record.id ?? record.luid);
-      const name = stringValue(record.fullName ?? record.name);
-      if (id && name) users.push({ id, name });
+      const name = stringValue(kind === 'user' ? record.fullName ?? record.name : record.name);
+      if (id && name) entries.push({ id, name });
+      else if (kind === 'group') throw unsupportedContract('group directory record', record);
     }
     if (records.length < pageSize) break; // short page: the directory is exhausted
     pageNumber++;
   }
-  return users;
+  return entries;
 }
 
 /** Read `{ [plural]: { [singular]: [...] } }` or the flat `{ [singular]: [...] }` REST envelope. */
