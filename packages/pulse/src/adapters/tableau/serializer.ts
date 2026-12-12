@@ -1,6 +1,6 @@
 import type { CatalogField,DatasourceCatalog,MetricSelection } from '@pulse-metric-studio/shared';
 
-import { currentCatalogField,metricEligibilityIssue,reconcileMetricWithCatalog,validateTimeDimensionId } from '@pulse-metric-studio/shared';
+import { ambiguousPulseFieldIssues,currentCatalogField,metricEligibilityIssue,reconcileMetricWithCatalog,validateTimeDimensionId } from '@pulse-metric-studio/shared';
 
 /**
  * Pulse definition payload construction — a verbatim port of the working
@@ -102,7 +102,7 @@ function pulseFieldReference(id: string, catalog: DatasourceCatalog): string {
 }
 
 function referenceIssues(input: BuildPayloadsInput): ValidationError[] {
-  const issues: ValidationError[] = [];
+  const issues = ambiguousPulseFieldIssues(input, input.catalog);
   const wireReferences = new Map<string, Set<string>>();
   for (const field of [...input.catalog.measures, ...input.catalog.dimensions, ...input.catalog.timeDimensions]) {
     const wire = catalogFieldReference(field);

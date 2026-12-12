@@ -1,7 +1,8 @@
 import type { CatalogField,DatasourceCatalog,MetricSelection } from '@pulse-metric-studio/shared';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildCreatePayloads } from './serializer.js';
+import { emptyPulseDocument, validatePulseDocument } from '@pulse-metric-studio/shared';
+import { buildCreatePayloads, validateSelection } from './serializer.js';
 
 function field(overrides: Partial<CatalogField> & Pick<CatalogField, 'id' | 'role'>): CatalogField {
   return {
@@ -227,6 +228,46 @@ for (const role of ['measure', 'time', 'slicer'] as const) {
     assert.throws(() => buildCreatePayloads(input), /ambiguous Pulse field reference/);
   });
 }
+
+test('authoring and publication reject selected raw IDs shared by distinct logical tables', async () => {
+  const { normalizeVdsToCatalog } = await import('@pulse-metric-studio/core');
+  const fields = [
+    { name: 'Sales', role: 'MEASURE', dataType: 'REAL' },
+    { name: 'Date', role: 'DIMENSION', dataType: 'DATE' },
+    { name: 'Region', role: 'DIMENSION', dataType: 'STRING' },
+  ];
+  const metrics = { Sales: metric({ fieldId: 'Sales', timeDimensionFieldId: 'Date', aggregation: 'SUM' }) };
+  const slicers = { Region: { fieldId: 'Region', fieldLabel: 'Region', active: true } };
+  for (const duplicate of fields) {
+    const current = normalizeVdsToCatalog({ fieldGroups: [
+      { logicalTableId: 'orders', fields },
+      { logicalTableId: 'returns', fields: [{ ...duplicate, caption: 'Returns ' + duplicate.name }] },
+    ] }, { luid: 'ds', name: 'Fixture' }, 'vds');
+    const input = { catalog: current, metrics, slicers };
+    const issues = validatePulseDocument({ ...emptyPulseDocument(), metrics, slicers }, current);
+    assert.equal(issues.length, 1);
+    assert.equal(issues[0].field, duplicate.name);
+    assert.match(issues[0].message, /ambiguous Pulse field reference/);
+    assert.deepEqual(validateSelection(input), issues);
+    assert.throws(() => buildCreatePayloads(input), /ambiguous Pulse field reference/);
+  }
+});
+
+test('repeated metadata and unselected duplicate IDs do not block other fields', () => {
+  const measure = field({ id: 'Sales', role: 'MEASURE', logicalTableId: 'orders' });
+  const dimension = field({ id: 'Region', role: 'DIMENSION', logicalTableId: 'orders' });
+  const current = catalog({
+    measures: [measure, { ...measure }],
+    dimensions: [dimension, { ...dimension, logicalTableId: 'returns' }],
+    timeDimensions: [field({ id: 'Date', role: 'DIMENSION', dataType: 'DATE', timeType: 'DATE' })],
+  });
+  const payloads = buildCreatePayloads({
+    catalog: current,
+    metrics: { Sales: metric({ fieldId: 'Sales', timeDimensionFieldId: 'Date' }) },
+    slicers: { Region: { fieldId: 'Region', fieldLabel: 'Region', active: false } },
+  });
+  assert.equal(spec(payloads[0]).measure.field, 'Sales');
+});
 
 test('direct payload building rejects stale metric and slicer references', () => {
   const current = catalog({ measures: [field({ id: 'Sales', role: 'MEASURE' })], timeDimensions: [field({ id: 'Date', role: 'DIMENSION', dataType: 'DATE', timeType: 'DATE' })] });

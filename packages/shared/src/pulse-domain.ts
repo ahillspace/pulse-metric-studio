@@ -234,11 +234,42 @@ export function reconcilePulseMetric(
   });
 }
 
+/** A draft stores only raw IDs, so it cannot distinguish tables sharing one. */
+export function ambiguousPulseFieldIssues(
+  selection: Pick<PulseWorkspaceDocumentV1, "metrics" | "slicers">,
+  catalog: DatasourceCatalog,
+): Array<{ field: string; message: string }> {
+  const selected = new Set<string>();
+  for (const metric of Object.values(selection.metrics)) {
+    if (!metric.active) continue;
+    selected.add(metric.fieldId);
+    if (metric.timeDimensionFieldId) selected.add(metric.timeDimensionFieldId);
+  }
+  for (const slicer of Object.values(selection.slicers))
+    if (slicer.active) selected.add(slicer.fieldId);
+
+  const tables = new Map<string, string>();
+  const ambiguous = new Set<string>();
+  for (const { id, logicalTableId } of [
+    ...catalog.measures,
+    ...catalog.dimensions,
+    ...catalog.timeDimensions,
+  ]) {
+    if (!logicalTableId || !selected.has(id)) continue;
+    if (tables.has(id) && tables.get(id) !== logicalTableId) ambiguous.add(id);
+    tables.set(id, logicalTableId);
+  }
+  return [...ambiguous].map((field) => ({
+    field,
+    message: `"${field}" has an ambiguous Pulse field reference across logical tables. Rename the conflicting datasource fields before publishing.`,
+  }));
+}
+
 export function validatePulseDocument(
   document: PulseWorkspaceDocumentV1,
   catalog: DatasourceCatalog,
 ): Array<{ field: string; message: string }> {
-  const issues: Array<{ field: string; message: string }> = [];
+  const issues = ambiguousPulseFieldIssues(document, catalog);
   const active = Object.values(document.metrics).filter(
     (metric) => metric.active,
   );
