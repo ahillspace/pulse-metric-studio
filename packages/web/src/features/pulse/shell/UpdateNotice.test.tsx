@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import React from 'react';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { act, create } from 'react-test-renderer';
-import type { UpdateEvents } from '../../../desktop-updates';
+import type { UpdateEvents, UpdateStatus } from '../../../desktop-updates';
 import { Modal } from '../components/ui';
 import { UpdateButton, UpdateDialog, UpdateNotice } from './UpdateNotice';
 
@@ -20,13 +20,13 @@ test('the rail button names the version it installs', () => {
   assert.match(html, /aria-label="Update Pulse Metric Studio to version 0.1.3"/);
 });
 
-test('a new version waits for the variant dialog to close before taking focus or handling Escape', async (t) => {
+function dialogFixture(t: TestContext, initialStatus: UpdateStatus) {
   let view!: ReturnType<typeof create>;
   let emit!: Parameters<UpdateEvents['listen']>[0];
   const events: UpdateEvents = {
     native: () => true,
     listen: async (next) => { emit = next; return () => {}; },
-    status: async () => ({ ...status, availableVersion: null }),
+    status: async () => initialStatus,
     apply: async () => assert.fail('the update must be explicitly requested'),
   };
   const observers = new Set<() => void>();
@@ -57,6 +57,39 @@ test('a new version waits for the variant dialog to close before taking focus or
       else Reflect.deleteProperty(globalThis, key);
     });
   }
+  const flush = () => {
+    act(() => observers.forEach((notify) => notify()));
+    timers.splice(0).forEach((run) => run());
+  };
+  const escape = () => act(() => { doc.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' })); });
+  const render = async (element: React.ReactElement) => {
+    await act(async () => { view = create(element, { createNodeMock: () => new Dialog() }); });
+    flush();
+    return view;
+  };
+  return { doc, observers, render, flush, escape, events, emit: (next: UpdateStatus) => emit(next) };
+}
+
+test('a previous installer failure is visible before a release check finds an update', async (t) => {
+  const failed = { ...status, availableVersion: null, lastError: 'Could not download checksums.txt.' };
+  const { render, escape, flush, events, emit } = dialogFixture(t, failed);
+  const view = await render(<UpdateNotice events={events} />);
+  assert.equal(view.root.findByType(Modal).props.title, 'The last update did not finish');
+  assert.deepEqual(view.root.findByProps({ role: 'alert' }).children, [failed.lastError]);
+  assert.deepEqual(view.root.findAllByType('button').map((button) => button.children.join('')), ['Close']);
+
+  escape();
+  act(() => emit({ ...failed }));
+  flush();
+  assert.equal(view.root.findAllByType(Modal).length, 0);
+  act(() => emit({ ...failed, availableVersion: status.availableVersion }));
+  flush();
+  assert.equal(view.root.findByType(Modal).props.title, 'Update available');
+  assert.equal(view.root.findByType(UpdateButton).props.version, status.availableVersion);
+});
+
+test('a new version waits for the variant dialog to close before taking focus or handling Escape', async (t) => {
+  const { doc, observers, render, flush, escape, events, emit } = dialogFixture(t, { ...status, availableVersion: null });
   function Workspace() {
     const [editing, setEditing] = React.useState(true);
     return <>
@@ -64,13 +97,7 @@ test('a new version waits for the variant dialog to close before taking focus or
       {editing && <Modal title="Create variants" className="pulse-variant-dialog" onClose={() => setEditing(false)}>Timeframe</Modal>}
     </>;
   }
-  const flush = () => {
-    act(() => observers.forEach((notify) => notify()));
-    timers.splice(0).forEach((run) => run());
-  };
-  const escape = () => act(() => { doc.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' })); });
-  await act(async () => { view = create(<Workspace />, { createNodeMock: () => new Dialog() }); });
-  flush();
+  const view = await render(<Workspace />);
   const variantFocus = doc.activeElement;
   assert.ok(variantFocus);
 

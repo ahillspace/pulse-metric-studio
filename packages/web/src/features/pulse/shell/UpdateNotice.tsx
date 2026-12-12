@@ -2,20 +2,22 @@ import { useEffect, useState } from "react";
 import { nativeUpdates, shouldPrompt, subscribeUpdates, type UpdateEvents, type UpdateStatus } from "../../../desktop-updates";
 import { Modal } from "../components/ui";
 
-/** Offers a newer release: a prompt when one is found, then a rail button until it is installed. */
+/** Reports the previous installer failure even if the new release check cannot finish. */
 export function UpdateNotice({ events = nativeUpdates }: { events?: UpdateEvents }) {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
-  const [promptedVersion, setPromptedVersion] = useState<string | null>(null);
+  const [prompted, setPrompted] = useState<UpdateStatus | null>(null);
   const [open, setOpen] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => subscribeUpdates(setStatus, events), [events]);
   useEffect(() => {
-    if (!shouldPrompt(status, promptedVersion)) return;
+    if (!status) return;
+    const newError = status.lastError && status.lastError !== prompted?.lastError;
+    if (!newError && !shouldPrompt(status, prompted?.availableVersion ?? null)) return;
     // A background modal would take focus and handle the same Escape as the editor.
     const promptWhenFree = () => {
       if (!open && document.querySelector('[role="dialog"]:not([hidden] *)')) return false;
-      setPromptedVersion(status!.availableVersion);
+      setPrompted(status);
       setOpen(true);
       return true;
     };
@@ -25,8 +27,15 @@ export function UpdateNotice({ events = nativeUpdates }: { events?: UpdateEvents
     });
     observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ["hidden"] });
     return () => observer.disconnect();
-  }, [status, promptedVersion, open]);
-  if (!status?.availableVersion) return null;
+  }, [status, prompted, open]);
+  if (!status?.availableVersion) {
+    if (!open || !status?.lastError) return null;
+    return (
+      <Modal title="The last update did not finish" onClose={() => setOpen(false)}>
+        <p className="update-error" role="alert">{status.lastError}</p>
+      </Modal>
+    );
+  }
 
   const apply = async () => {
     setApplying(true);
