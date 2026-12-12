@@ -805,9 +805,17 @@ function normalizeSubscriptionRecord(record: Record<string, unknown>, index: num
     ?? nestedSubscription?.id
     ?? (record.subscriber_id && record.follower ? record.subscriber_id : undefined),
   );
+  const metric = isRecord(record.metric) ? record.metric : undefined;
+  const metadata = metric && isRecord(metric.metadata) ? metric.metadata : undefined;
+  const metricIds = [record.metric_id, nestedSubscription?.metric_id, metric?.id, metadata?.id]
+    .map(stringValue).filter(Boolean);
+  const [metricId] = metricIds;
+  if (metricIds.some(value => value !== metricId)) {
+    throw new PulseContractError('Tableau returned conflicting metric identifiers for a subscription.');
+  }
   return {
     ...(subscriptionId ? { id: subscriptionId } : {}),
-    ...(stringValue(record.metric_id ?? nestedSubscription?.metric_id ?? (isRecord(record.metric) ? record.metric.id ?? (isRecord(record.metric.metadata) ? record.metric.metadata.id : undefined) : undefined)) ? { metricId: stringValue(record.metric_id ?? nestedSubscription?.metric_id ?? (isRecord(record.metric) ? record.metric.id ?? (isRecord(record.metric.metadata) ? record.metric.metadata.id : undefined) : undefined)) } : {}),
+    ...(metricId ? { metricId } : {}),
     follower: { id, type, ...(name ? { name } : {}) },
   };
 }

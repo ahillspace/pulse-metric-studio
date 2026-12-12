@@ -56,6 +56,35 @@ test('unfollow rejects a mismatched later page before deleting any subscriptions
   assert.equal(result?.sent, false);
 });
 
+for (const conflict of ['subscription', 'metric', 'metadata', 'none'] as const) {
+  test(`unfollow requires consistent metric identifiers across subscription fields (conflict in ${conflict})`, async () => {
+    const deletes: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      if (init?.method === 'DELETE') {
+        deletes.push(new URL(String(input)).pathname);
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({ subscriptions: [{
+        metric_id: 'metric',
+        subscription: {
+          metric_id: conflict === 'subscription' ? 'other' : 'metric',
+          id: 'nested-subscription',
+          follower: { user_id: 'recipient-a' },
+        },
+        metric: {
+          id: conflict === 'metric' ? 'other' : 'metric',
+          metadata: { id: conflict === 'metadata' ? 'other' : 'metric' },
+        },
+      }] });
+    };
+
+    const [result] = await unfollowTargets(session, { operations: [operations[0]!] });
+    assert.deepEqual(deletes, conflict === 'none' ? ['/api/-/pulse/subscriptions/nested-subscription'] : []);
+    assert.equal(result?.status, conflict === 'none' ? 'unfollowed' : 'failed');
+    assert.equal(result?.sent, conflict === 'none');
+  });
+}
+
 test('a missing returned recipient remains unknown without replay', async () => {
   let posts = 0;
   globalThis.fetch = async (_input, init) => {
