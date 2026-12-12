@@ -151,7 +151,9 @@ Replaying a superseded replacement cannot restore its historical credential or s
 The renderer fences committed responses against newer observed owners while retaining their cleanup tickets.
 An old-owner authentication expiry permits a status check that reconciles the active backend session without activating saved credentials.
 A newer observed activation or deliberate disconnect cancels that reconciliation.
-Saved connection actions wait for the initial status check to finish or fail.
+Startup and disconnected status retries can restore a saved profile.
+Saved connection actions wait for those requests to finish or fail.
+Checks of existing sessions and permissions never sign in with saved credentials.
 Deleting another saved connection checks the active session without signing back in to a disconnected site.
 Activation and disconnection use connection identity and session generation to protect a newer activation from an older request.
 Requests capture their authenticated owner before dispatch; late authentication errors and terminated receipts cannot expire a replacement session.
@@ -233,6 +235,7 @@ Status polling stops when no work, trailing observation, or cooldown remains.
 The interface does not start a new mutation during known cooldown; the backend has no cooldown refusal.
 Bulk deletes, variant creation, follows, and unfollows run as mutation jobs ([`mutation-pacing.ts`](../packages/core/src/tableau/mutation-pacing.ts), [`mutation-jobs.ts`](../packages/pulse/src/http/mutation-jobs.ts)).
 Jobs send writes in blocks of five, wait for each block, and pause 250 milliseconds before the next.
+When a batch stops sending deletions, it reports the remaining unsent targets without waiting between blocks.
 Inside a job, the wait for permission to send has no deadline and a 429 is resent until Tableau accepts or rejects the write.
 Each dispatched attempt keeps its own response deadline, so a stalled write still becomes an unknown outcome.
 The only overall limit is a two-hour anomaly guard, which stops the job exactly as Cancel would.
@@ -297,7 +300,7 @@ The follow receipt records its mode, captured self recipient when applicable, an
 Digest groups use `pmStudio - Datasource Name - chosen name`, with the complete datasource and audience labels.
 The transport escapes XML while preserving the group name.
 Group actions use recorded group IDs and publication ownership.
-A group lookup failure or a definitive rejection is recorded as failed.
+A failed group lookup or a definitive rejection is recorded as failed unless a local refusal prevented dispatch, which is recorded as not attempted.
 An interrupted group write without a definitive response remains unknown.
 
 For a new rule, add pure validation in `packages/shared/src/pulse-domain.ts` and verify the relevant UI workflow.
@@ -333,6 +336,7 @@ Do not delete reused metrics or groups merely because they appear in a receipt.
 Undo compensates confirmed definition creations and rechecks connection ownership.
 It is a destructive action against those definitions, including their Tableau dependents; review the displayed scope before using it.
 Group deletion is a separate receipt-owned operation for groups confirmed created by that publication.
+For both definition undo and group deletion, a rejected retry leaves an earlier unknown outcome unresolved until removal or absence is confirmed.
 Author and Activity read the same updated receipt outcomes.
 Activity places actions for the selected publication above its history and details, retaining the receipt's original connection and eligibility guards.
 Confirmation dialogs mount outside the sticky action toolbar's stacking context but remain inside the shell's disabled boundary for shutdown and backend unavailability.
