@@ -424,7 +424,8 @@ Create can rebase a truly missing or evicted snapshot onto the latest safe backe
 This fallback validates source facts through cold reads; retained snapshots with a different owner or datasource are rejected.
 Without a safe owned base, create returns 409 and requests **Refresh metrics** before sending writes.
 The provider's validated creation Boolean and metric ID establish created or existing outcomes without metric-list propagation polling.
-Every supplied supported response coordinate must match the captured metric, definition, site, datasource, and destination specification.
+Supplied metric, definition, site, and datasource identifiers must match the captured destination.
+The planner checks explicit measurement period fields in both supported specification forms and accepts provider normalization of filters.
 Conflicting aliases retain the known created or existing disposition and metric ID, but cannot produce mergeable inventory evidence.
 Missing display enrichment retains trusted captured facts; unknown default status remains unknown.
 Confirmed normalized rows merge by metric ID into a cloned backend snapshot and the current display.
@@ -480,7 +481,8 @@ Unsent local refusals remain distinct from failed or unknown writes.
 Shared destinations retain their source mappings without multiplying destination counts.
 Only the primary result for a shared destination carries the normalized metric and `requestedSpecification` in the fork response.
 Other sources use `sharedWithSourceMetricId` to identify the primary result.
-`PulseVariantSummarySchema` restores the requested specification for each linked source and rejects missing, ambiguous, or mismatched references.
+For compact results that omit `requestedSpecification`, `PulseVariantSummarySchema` restores it from the primary result and rejects missing, ambiguous, or mismatched references.
+Expanded results supply their own specification and require no reference lookup.
 Publication default-metric resolution, receipts, and undo remain independent of Manager variant patches.
 The card uses the unique successful BAN summary sparkline, one successful period-over-period insight, and the highest-scored successful supporting insight.
 Tableau supplies the chart, facts, and markup.

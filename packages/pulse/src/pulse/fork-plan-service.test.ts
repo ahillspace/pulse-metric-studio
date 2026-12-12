@@ -387,6 +387,48 @@ test('variant receipts preserve confirmed outcomes but conflicting identities ca
   } finally { await app.close(); globalThis.fetch = originalFetch; }
 });
 
+test('conflicting provider periods cannot enter inventory while normalized filters remain mergeable', async () => {
+  const context = { connectionId: 'fixture', serverUrl: session.serverUrl, siteId: session.siteId, datasourceLuid: catalog.datasourceLuid };
+  const definition = await dependencies().getDefinition(session, 'definition-1');
+  const region = { field: 'Region', operator: 'OPERATOR_EQUAL', include_null: false, categorical_values: [{ string_value: 'West' }] };
+  const source = { id: 'source', definition_id: 'definition-1', is_default: false, specification: { filters: [region] } };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async input => {
+    const pathname = new URL(String(input)).pathname;
+    if (pathname.endsWith('/definitions')) return Response.json({ definitions: [definition] });
+    assert.ok(pathname.endsWith('/definitions/definition-1/metrics'), pathname);
+    return Response.json({ metrics: [source] });
+  };
+  try {
+    const inventory = await loadPulseInventory(session, context.datasourceLuid, { refresh: true });
+    const request = { version: 1, context, snapshotId: inventory.snapshotId, sourceMetricIds: ['source'], clauses: [] };
+    const fork = (key: string, fields: Record<string, unknown>) => new PulseForkPlanService(dependencies({
+      getOrCreate: async () => ({
+        created: true, metricId: 'destination', raw: { metric: { id: 'destination', is_default: false, ...fields } },
+      }),
+    })).forkMetrics(session, { ...request, timeframe: { key } });
+    const lastMonth = { granularity: 'GRANULARITY_BY_MONTH', range: 'RANGE_LAST_COMPLETE' };
+    for (const result of [
+      await fork('LAST_MONTH', { specification: { measurement_period: { granularity: 'GRANULARITY_BY_YEAR', range: 'RANGE_CURRENT_PARTIAL' } } }),
+      await fork('LAST_MONTH', { specification: { measurement_period: { granularity: 'GRANULARITY_BY_WEEK' } } }),
+      await fork('LAST_MONTH', { specification: { measurement_period: lastMonth }, metric_specification: { measurement_period: { range: 'RANGE_CURRENT_PARTIAL' } } }),
+      await fork('LAST_30_DAYS', { specification: { measurement_period: { last_x_period: { period: 7 } } } }),
+      await fork('LAST_30_DAYS', { specification: { measurement_period: { last_x_period: { period_type: 'GRANULARITY_BY_WEEK' } } } }),
+      await fork('LAST_30_DAYS', { metric_specification: { measurement_period: { last_x_periods: { include_current_period: false } } } }),
+    ]) {
+      assert.equal(result.created, 1);
+      assert.equal(result.results[0]?.metricId, 'destination');
+      assert.equal(result.inventoryPatch?.upserts.length ?? 0, 0);
+      assert.equal(result.results[0]?.reconciliationStatus, 'failed');
+    }
+    const normalized = await fork('LAST_MONTH', { specification: {
+      measurement_period: lastMonth,
+      filters: [{ ...region, categorical_values: [{ string_value: 'West', bool_value: false }] }],
+    } });
+    assert.deepEqual(normalized.inventoryPatch?.upserts[0]?.metric.measurementPeriod, lastMonth);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test('classifies a complete provider failure as 502', async () => {
   const summary = await new PulseForkPlanService(dependencies({
     getOrCreate: async () => {
