@@ -236,7 +236,7 @@ export function targetLabelKey(kind: "GROUP" | "USER", id: string): string {
   return `${kind}\u0000${id}`;
 }
 
-function followTargetResultKey(result: FollowTargetOperationResult): string {
+export function followTargetResultKey(result: FollowTargetOperationResult): string {
   return followTargetKeyParts(
     result.metricId,
     result.targetKind,

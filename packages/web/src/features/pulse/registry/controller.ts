@@ -20,6 +20,8 @@ import { mergeFollowStates, replaceFollowDetails, replaceFollowMetrics, selectFo
 import { applyInventoryPatch } from "./inventory-patch";
 import type { FollowState } from "./view-types";
 import {
+  followTargetOperationKey,
+  followTargetResultKey,
   mergeFollowTargetResults,
   reconcileFollowTargetResults,
   type FollowTargetChoice,
@@ -1048,19 +1050,9 @@ export function createRegistryController(
           if (isUnsentThrottle(error)) sentCount = activeBatchStart;
           failure = errorMessage(error);
         }
-        const returnedPairs = new Set(
-          results.map(
-            (result) =>
-              `${result.metricId}\u0000${result.targetKind}\u0000${result.targetId}`,
-          ),
-        );
+        const returnedPairs = new Set(results.map(followTargetResultKey));
         for (const [index, operation] of operations.entries()) {
-          if (
-            returnedPairs.has(
-              `${operation.metricId}\u0000${operation.target.kind}\u0000${operation.target.id}`,
-            )
-          )
-            continue;
+          if (returnedPairs.has(followTargetOperationKey(operation))) continue;
           results.push({
             metricId: operation.metricId,
             targetId: operation.target.id,
