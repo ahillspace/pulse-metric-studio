@@ -392,6 +392,8 @@ test("Manager distinguishes filtered siblings when selecting and reviewing just 
   const replaced = renderer.root.findByProps({ role: "dialog" });
   assert.deepEqual(replaced.findByProps({ className: "pulse-deletion-name" }).children, ["Revenue"],
     "a replacement inventory cannot supply filters for the reviewed snapshot");
+  assert.deepEqual(replaced.findByType("code").children, ["variant-1"],
+    "the reviewed metric remains identifiable when its filter summary is no longer available");
 });
 
 test("a refresh completing during deletion review cannot relabel the unnamed target", async (t) => {

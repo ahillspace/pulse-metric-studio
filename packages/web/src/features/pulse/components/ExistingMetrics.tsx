@@ -661,7 +661,10 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
                             ? "individual metric"
                             : "individual metric, deleted by ID (inventory incomplete)"}
                       </span>
-                      <ReviewedResourceId id={target.id} name={target.name} kind={target.kind} />
+                      <ReviewedResourceId
+                        id={target.id} name={target.name} kind={target.kind}
+                        matchesReviewedSnapshot={matchesReviewedSnapshot}
+                      />
                       {children.length > 0 && (
                         <details className="pulse-deletion-children">
                           <summary>Show {children.length} {children.length === 1 ? "metric" : "metrics"}</summary>
@@ -675,7 +678,10 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
                                     followerCount={metric.followerCount}
                                   />
                                 </div>
-                                <ReviewedResourceId id={metric.id} name={metric.name} kind="metric" />
+                                <ReviewedResourceId
+                                  id={metric.id} name={metric.name} kind="metric"
+                                  matchesReviewedSnapshot={matchesReviewedSnapshot}
+                                />
                               </li>
                             ))}
                           </ul>

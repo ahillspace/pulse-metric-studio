@@ -538,8 +538,11 @@ export function ReviewedResourceId({
   id,
   name,
   kind,
-}: Pick<PulseDeletePlan["targets"][number], "id" | "name" | "kind">) {
-  if (meaningfulResourceName(name, id)) return null;
+  matchesReviewedSnapshot,
+}: Pick<PulseDeletePlan["targets"][number], "id" | "name" | "kind"> & {
+  matchesReviewedSnapshot: boolean;
+}) {
+  if (matchesReviewedSnapshot && meaningfulResourceName(name, id)) return null;
   return (
     <details className="pulse-deletion-id">
       <summary>Exact {kind} ID</summary>

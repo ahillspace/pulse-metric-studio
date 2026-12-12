@@ -231,6 +231,21 @@ test("review does not borrow a fallback name from another parent or snapshot", (
   assert.match(definition, /Exact metric ID/);
 });
 
+test("after inventory replacement the named definition and children disclose their reviewed IDs", (t) => {
+  const render = reviewFixture(t);
+  const replacement = inventory("new");
+  useRegistry.setState({ inventory: replacement });
+  const definitionId = "definition-cached-month";
+  const ids = ["cached-month", "cached-region"];
+  const html = render([{
+    kind: "definition", id: definitionId, name: "Sales", definitionId,
+    inventoryComplete: true, affectedMetricIds: ids,
+    affectedMetrics: ids.map(id => ({ id, name: "Revenue", followerCount: 1 })),
+  }]);
+  assert.match(html, /<strong class="pulse-deletion-name">Sales<\/strong>/);
+  assert.deepEqual([...html.matchAll(/<code>([^<]+)<\/code>/g)].map(match => match[1]), [definitionId, ...ids]);
+});
+
 test("Manager deletion review discloses exact IDs for missing plan names, including cached fallbacks and unknown resources", (t) => {
   const render = reviewFixture(t);
   const rawUuid = "00000000-0000-4000-8000-000000000004";
