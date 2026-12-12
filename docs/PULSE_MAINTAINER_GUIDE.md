@@ -440,6 +440,9 @@ This choice never authorizes an identity absent from the displayed datasource sn
 
 Create variants inherits the Manager selection, with source editing behind Change when metrics are already selected.
 Source changes remain local to that dialog until submission.
+Inspecting an inherited filter leaves each source's scope intact when another source is added.
+An explicit change applies to all selected sources.
+Loading the member count preserves the user's choice to include or exclude selected values.
 Opening a timeframe-only variant dialog makes no Tableau request.
 Warm variant execution uses one get-or-create request per canonical destination and one validation query per distinct nonempty filter clause.
 The resulting call budget is `F + D`, where `F` counts those clauses and `D` counts destinations; timeframe-only execution uses `D`.
@@ -488,6 +491,7 @@ See the [Pulse API reference](https://help.tableau.com/current/api/rest_api/en-u
 Deletion review uses names and metric identities from the immutable inventory snapshot without changing reviewed IDs or fingerprints.
 Selection and deletion review distinguish same-named metrics under one definition by timeframe and filter summary, adding metric IDs when those labels still match.
 Review uses these extra details only when the inventory snapshot, definition and name match the plan.
+If the inventory changes while review is pending, the exact IDs from the plan remain available for each target and child.
 Follower counts come from the Manager's cached follow state; unavailable counts remain unknown.
 Deletion review does not fetch follower identities or refresh counts.
 Completed deletion outcomes use one results dialog; admission errors remain in the review dialog.
