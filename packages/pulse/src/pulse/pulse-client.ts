@@ -188,14 +188,15 @@ export async function resolveDefaultMetricId(
   attempts = 6,
 ): Promise<string | null> {
   let lastFailure: unknown;
-  const variants = new Set<string>();
+  const inspected = new Map<string, 'variant' | 'unflagged'>();
+  const siteId = session.siteId;
   for (let i = 0; i < attempts; i++) {
     if (i > 0) await sleep(1200 * i);
     try {
       const metrics = await listMetricsForDefinition(session, definitionId);
       // A healthy read can show variants before the default has propagated.
       lastFailure = undefined;
-      const id = await findDefaultMetric(session, metrics, variants);
+      const id = await findDefaultMetric(session, metrics, definitionId, siteId, inspected);
       if (id) return id;
     } catch (e) {
       const retryable = e instanceof TableauError && !(e instanceof PulseContractError) && !(e instanceof TableauResponseSizeError)
@@ -211,33 +212,50 @@ export async function resolveDefaultMetricId(
 // Bound detail requests even when a large inventory omits every default flag.
 const DEFAULT_METRIC_DETAILS_PER_POLL = 5;
 
+function assertPublicationMetric(metric: PulseExactMetric, id: string, definitionId: string, siteId: string): void {
+  const matches = (expected: string, ...ids: unknown[]) => ids.every(value => value === undefined || value === expected);
+  if (!(metric.id || metric.metadata?.id) ||
+      !matches(id, metric.id, metric.metadata?.id) ||
+      !matches(definitionId, metric.definition_id, metric.specification_reference?.definition_id, metric.definition?.metadata?.id) ||
+      !matches(siteId, metric.site_id, metric.site?.id) ||
+      (metric.is_default !== undefined && typeof metric.is_default !== 'boolean')) {
+    throw new PulseContractError('Tableau did not return the requested metric identity.');
+  }
+}
+
 async function findDefaultMetric(
   session: TableauSession,
   metrics: PulseExactMetric[],
-  variants: Set<string>,
+  definitionId: string,
+  siteId: string,
+  inspected: Map<string, 'variant' | 'unflagged'>,
 ): Promise<string | null> {
-  const explicit = metrics.find(metric => metric.is_default === true);
-  const candidates = explicit ? [explicit] : metrics.filter(metric => metric.is_default === undefined);
+  const defaults = metrics.filter(metric => metric.is_default === true);
+  if (defaults.length > 1) return null;
+  const explicit = defaults.length === 1;
+  const candidates = explicit ? defaults : metrics.filter(metric => metric.is_default === undefined);
   const unflagged: string[] = [];
   let reads = 0;
   for (const candidate of candidates) {
     const id = stringValue(candidate.id ?? candidate.metadata?.id);
-    if (!explicit && variants.has(id)) continue;
+    assertPublicationMetric(candidate, id, definitionId, siteId);
     const listed = metricSpecification(candidate);
     if (!explicit && candidates.length > 1 && listed && !isMonthToDate(listed)) continue;
 
+    // Retain evidence across a bounded scan, without letting it override new explicit flags.
+    const previous = inspected.get(id);
+    if (!explicit && previous) {
+      if (previous === 'unflagged') unflagged.push(id);
+      continue;
+    }
     let detail: PulseExactMetric | undefined;
     if (!explicit || !listed) {
       if (reads >= DEFAULT_METRIC_DETAILS_PER_POLL) return null;
       reads++;
       detail = await getPulseMetric(session, id);
-      const ids = [detail.id, detail.metadata?.id].filter(value => value !== undefined);
-      if (!ids.length || ids.some(value => value !== id) ||
-          (detail.is_default !== undefined && typeof detail.is_default !== 'boolean')) {
-        throw new PulseContractError('Tableau did not return the requested metric identity.');
-      }
+      assertPublicationMetric(detail, id, definitionId, siteId);
       if (detail.is_default === false) {
-        variants.add(id);
+        inspected.set(id, 'variant');
         continue;
       }
     }
@@ -249,8 +267,11 @@ async function findDefaultMetric(
       );
     }
     if (confirmed) return id;
+    inspected.set(id, 'unflagged');
     unflagged.push(id);
   }
+  // A completed scan can refresh ambiguous details on the next poll.
+  for (const id of unflagged) inspected.delete(id);
   // Older responses can omit the flag on both reads. Never break a tie by list order.
   return unflagged.length === 1 ? unflagged[0]! : null;
 }

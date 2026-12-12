@@ -105,6 +105,45 @@ for (const [problem, detail] of [
   });
 }
 
+for (const [source, mismatch] of [
+  ['detail', { definition_id: 'other-definition' }],
+  ['detail', { site_id: 'other-site' }],
+  ['list', { metadata: { id: 'other-metric' } }],
+  ['list', { definition_id: 'definition', specification_reference: { definition_id: 'other-definition' } }],
+  ['list', { site_id: session.siteId, site: { id: 'other-site' } }],
+] as const) {
+  test(`publication rejects contradictory ${Object.keys(mismatch)[0]} in the metric ${source}`, async () => {
+    const candidate = { id: 'candidate', specification: monthToDate };
+    const contradictory = { ...candidate, is_default: true, ...mismatch };
+    globalThis.fetch = async input => Response.json(String(input).endsWith('/metrics/candidate')
+      ? { metric: contradictory }
+      : { metrics: [source === 'list' ? contradictory : candidate] });
+    await assert.rejects(resolveDefaultMetricId(session, 'definition', 1),
+      (error: unknown) => error instanceof TableauError && error.status === 502);
+  });
+}
+
+test('two explicitly listed defaults never select a follow target by order', async () => {
+  globalThis.fetch = async () => Response.json({
+    metrics: ['first', 'second'].map(id => ({ id, is_default: true, specification: monthToDate })),
+  });
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 1), null);
+});
+
+test('later polls advance past unflagged details to a confirmed default', async () => {
+  const metrics = Array.from({ length: 6 }, (_, index) => ({ id: String(index), specification: monthToDate }));
+  const details: string[] = [];
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/metrics')) return Response.json({ metrics });
+    const id = path.split('/').at(-1)!;
+    details.push(id);
+    return Response.json({ metric: id === '5' ? { id, is_default: true } : { id } });
+  };
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 2), '5');
+  assert.deepEqual(details, ['0', '1', '2', '3', '4', '5']);
+});
+
 test('an unusually large unflagged inventory has a bounded number of detail reads per poll', async () => {
   const metrics = Array.from({ length: 100 }, (_, index) => ({ id: String(index), specification: monthToDate }));
   let details = 0;
