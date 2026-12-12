@@ -12,7 +12,8 @@ process.env.PULSE_METRIC_STUDIO_DATA_DIR = dataDir;
 const sessions = await import('./session.js');
 const { closeDb } = await import('../db/index.js');
 const { registerTableauRoutes } = await import('./routes.js');
-const { tableauFetch, getJson, getTableauThrottleStatus, DEFAULT_MAX_RESPONSE_BYTES, MAX_CONCURRENT_TABLEAU_REQUESTS } = await import('./rest-client.js');
+const { runTableauMutationJob } = await import('./mutation-pacing.js');
+const { tableauFetch, deleteReq, TableauMutationStoppedError, getJson, getTableauThrottleStatus, DEFAULT_MAX_RESPONSE_BYTES, MAX_CONCURRENT_TABLEAU_REQUESTS } = await import('./rest-client.js');
 const { patSignin } = await import('./signin.js');
 
 test.after(() => { sessions.clearSession(); closeDb(); rmSync(dataDir, { recursive: true, force: true }); });
@@ -200,6 +201,27 @@ test('failed refresh clears its promise and permits a later refresh', async () =
     assert.equal((await second).status, 200);
     assert.equal(f.signins, 2);
   } finally { await f.close(); }
+});
+
+test('cancelling a job during token refresh prevents the authenticated DELETE replay', async () => {
+  const f = await fixture();
+  const controller = new AbortController();
+  try {
+    f.hold();
+    const result = runTableauMutationJob({
+      signal: controller.signal, throttled() {}, total() {}, completed() {},
+    }, () => deleteReq(f.session, '/work')).catch((error: unknown) => error);
+    await until(() => f.pending.length === 1);
+    reject(f.pending[0]);
+    await until(() => f.signinPending);
+    controller.abort('cancelled');
+    f.releaseSignin();
+    const error = await result;
+    assert.equal(f.requests.filter(request => request.path === '/work').length, 1);
+    assert.ok(error instanceof TableauMutationStoppedError);
+    assert.equal(error.reason, 'cancelled');
+    assert.equal(error.sent, false);
+  } finally { f.releaseSignin(); await f.close(); }
 });
 
 test('disconnect while refresh is pending cannot install or retry the token', async () => {

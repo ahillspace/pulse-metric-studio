@@ -118,7 +118,7 @@ function requestCancelled(): TableauError {
 
 /**
  * A write in a mutation job that was not sent because the job stopped. Tableau
- * never processed it: every earlier attempt, if any, was answered with a 429.
+ * rejected any earlier attempts before processing the write.
  */
 export class TableauMutationStoppedError extends TableauError {
   declare readonly sent: false;
@@ -498,7 +498,8 @@ async function rawFetch(
       let resp: Response | undefined;
       try {
         for (;;) {
-          if (signal.aborted) throw requestCancelled();
+          // A replay can reuse this permit after authentication, bypassing the gate check.
+          if (signal.aborted || job?.signal.aborted) throw cancelled();
           if (Date.now() >= deadline) throw new TableauError('Tableau request timed out before dispatch.', 0, '', 'network');
           // A queued request belongs to its captured session, but not its expired token.
           // sendOnce still rejects a changed owner before any provider dispatch.
