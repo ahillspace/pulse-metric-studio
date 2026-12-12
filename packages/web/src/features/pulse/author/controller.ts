@@ -53,6 +53,7 @@ export interface DraftEditor {
   publishBusy: boolean;
   publishError: string | null;
   publishCommandId: string | null;
+  publishOwner?: SessionOwner | null;
   publicationRecovery?: "hidden" | "checking" | "missing";
   receipt: PulsePublishReceipt | null;
 }
@@ -139,6 +140,11 @@ export function previewIsStale(entry: DraftEditor): boolean {
       (entry.preview.revision !== entry.record.revision ||
         entry.previewSequence !== entry.sequence),
   );
+}
+
+function publicationChangesDirectory(receipt: PulsePublishReceipt): boolean {
+  const status = receipt.follow.group.status;
+  return status === "created" || status === "unknown";
 }
 
 function editor(record: PulseDraftRecord): DraftEditor {
@@ -243,7 +249,7 @@ export function createAuthorController(
         });
         return;
       }
-      update(id, { receipt, preview: null, publishCommandId: null, publicationRecovery: undefined });
+      update(id, { receipt, preview: null, publishCommandId: null, publishOwner: null, publicationRecovery: undefined });
       onReceipt(receipt);
     };
     return {
@@ -325,6 +331,7 @@ export function createAuthorController(
               entry.preview = current.preview;
               entry.previewSequence = current.previewSequence;
               entry.publishCommandId = current.publishCommandId;
+              entry.publishOwner = current.publishOwner;
               entry.publishError = current.publishError;
               entry.publishBusy = current.publishBusy;
               entry.publicationRecovery = current.publicationRecovery;
@@ -790,6 +797,9 @@ export function createAuthorController(
           if (receipt.id !== entry.publishCommandId)
             throw new Error("The receipt belongs to a different publication.");
           receivePublication(id, receipt);
+          // The first refresh after a timeout can precede later Tableau writes.
+          if (!receipt.publishing && entry.publishOwner)
+            onInventoryChanged(entry.record.context, entry.publishOwner, publicationChangesDirectory(receipt));
         } catch (error) {
           const missing = error instanceof PulseApiError &&
             error.status === 404 && error.code === "receipt_not_found";
@@ -816,15 +826,16 @@ export function createAuthorController(
         const id = entry.record.id;
         const commandId =
           entry.publishCommandId ?? globalThis.crypto.randomUUID();
+        const owner = entry.publishCommandId ? entry.publishOwner ?? null : session();
         update(id, {
           publishBusy: true,
           publicationRecovery: undefined,
           publishError: null,
           publishCommandId: commandId,
+          publishOwner: owner,
         });
         let sent = false;
         let directoryChanged = false;
-        const owner = session();
         try {
           if (!entry.publishCommandId) requireRemote(entry);
           sent = true;
@@ -833,7 +844,7 @@ export function createAuthorController(
             previewFingerprint: entry.preview.previewFingerprint,
             commandId,
           });
-          directoryChanged = receipt.follow.group.status === "created" || receipt.follow.group.status === "unknown";
+          directoryChanged = publicationChangesDirectory(receipt);
           receivePublication(id, receipt);
         } catch (error) {
           // The backend rechecks the session between writes, after recording earlier creations.
@@ -849,6 +860,7 @@ export function createAuthorController(
               ? `${errorMessage(error)} The response is unconfirmed. Check Activity or check this submission again before starting another publication.`
               : errorMessage(error),
             publishCommandId: unconfirmed ? commandId : null,
+            publishOwner: unconfirmed ? owner : null,
           });
         } finally {
           update(id, { publishBusy: false });

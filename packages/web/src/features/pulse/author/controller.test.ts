@@ -15,10 +15,13 @@ import {
   previewIsStale,
 } from "./controller";
 import { PulseApiError } from "../api/client";
+import { registryApi } from "../api/registry";
+import { createRegistryController } from "../registry/controller";
 import {
   catalog,
   deferred,
   draft,
+  inventory,
   receipt,
   session,
 } from "../testing/fixtures";
@@ -26,7 +29,7 @@ import {
 function fixture(
   overrides: Record<string, unknown> = {},
   currentSession: () => typeof session | null = () => session,
-  onInventoryChanged: (context: PulseDraftRecord["context"]) => void = () => {},
+  onInventoryChanged?: Parameters<typeof createAuthorController>[5],
 ) {
   const records = new Map([
     ["a", draft("a")],
@@ -314,6 +317,76 @@ test("a lost publication response refreshes its attempted datasource without cle
   assert.match(store.getState().entries.a.publishError ?? "", /unconfirmed/);
   assert.equal(store.getState().entries.a.receipt, null);
 });
+
+for (const [groupStatus, replaceOwner] of [["created", false], ["unknown", true], ["reused", false]] as const) {
+  test(`a delayed publication receipt with group ${groupStatus} refreshes only the original owner's Manager data`, async (t) => {
+    let owner = session;
+    let complete = false;
+    let writes = 0;
+    let invalidations = 0;
+    const context = draft().context;
+    const manager = createRegistryController({
+      ...registryApi,
+      throttle: undefined,
+      inventory: async () => inventory(complete ? "published" : "early"),
+      followState: async () => ({
+        selectedGroupId: null, groupContextUnavailable: false, availabilityByMetricId: {},
+        userFollowerIdsByMetricId: {}, groupFollowerIdsByMetricId: {}, followerCountsByMetricId: {},
+        userFollowsByMetricId: {}, groupFollowsByMetricId: {}, errors: [],
+      }),
+      followTargets: async () => ({
+        targets: [{ id: "group", kind: "GROUP", name: complete ? "Updated" : "Original" }], errors: [],
+      }),
+    });
+    manager.getState().setContext(context, "A", owner);
+    const { store, transport } = fixture({
+      publish: async () => { writes++; throw new Error("Response timed out"); },
+      readReceipt: async (id: string) => {
+        const result = receipt(id);
+        if (!complete) return { ...result, publishing: true, finishedAt: null };
+        result.follow.mode = "group";
+        result.follow.requested = true;
+        result.follow.group = { status: groupStatus, id: "group" };
+        return result;
+      },
+    }, () => owner, (context, publisher, directoryChanged) => {
+      invalidations++;
+      if (directoryChanged) manager.getState().invalidateTargets(publisher);
+      void manager.getState().invalidate(context, publisher);
+    });
+    t.after(() => store.getState().dispose());
+    const preview = transport.preview;
+    transport.preview = async (id, revision) => ({ ...await preview(id, revision), followMode: "group" });
+    await store.getState().openDraft("a");
+    await store.getState().reviewPublication();
+    await store.getState().publishReviewed();
+    await manager.getState().ensureLoaded();
+    await manager.getState().loadTargets();
+    await store.getState().checkPublication();
+    assert.equal(invalidations, 1, "only the timeout has triggered a refresh");
+    assert.equal(manager.getState().inventory?.snapshotId, "snapshot-early");
+    const groupName = async () => (await manager.getState().loadTargets()).targets[0].name;
+    if (replaceOwner) {
+      owner = { ...session, userId: "other", sessionGeneration: 2 };
+      await manager.getState().activateContext(context, "A", owner);
+      await manager.getState().loadTargets();
+      await store.getState().openDraft("a", true);
+    }
+    complete = true;
+    await store.getState().checkPublication();
+    assert.equal(writes, 1);
+    assert.equal(invalidations, 2, "the terminal receipt triggered another refresh");
+    if (replaceOwner) {
+      await manager.getState().ensureLoaded();
+      assert.equal(manager.getState().inventory?.snapshotId, "snapshot-early");
+      assert.equal(await groupName(), "Original");
+      await manager.getState().activateContext(context, "A", session);
+    }
+    await manager.getState().ensureLoaded();
+    assert.equal(manager.getState().inventory?.snapshotId, "snapshot-published");
+    assert.equal(await groupName(), groupStatus === "reused" ? "Original" : "Updated");
+  });
+}
 
 test("publication invalidates once after a receipt, but not when no request was sent", async (t) => {
   let connected: typeof session | null = session;
