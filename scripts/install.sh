@@ -250,7 +250,9 @@ main() {
         rm -rf "$staged_app" || move_error="$move_error Could not remove ${staged_app}."
         fail "$move_error"
     fi
-    rm -rf "$old_app"
+    if ! rm -rf "$old_app"; then
+        printf 'Warning: Could not remove all files from the previous version at %s.\n' "$old_app" >&2
+    fi
     # Neither gh nor curl quarantines downloads, but strip the flag anyway so Gatekeeper
     # never blocks the self-signed app on first launch.
     xattr -dr com.apple.quarantine "$app_path" >/dev/null 2>&1 || true

@@ -71,7 +71,13 @@ mv() {
     esac
     command mv "$@"
 }
-set -- "$TEST_ACTION" --install-dir ./apps --no-launch
+rm() {
+    case "$TEST_FAILURE:$*" in
+        cleanup:*.old.*) [ ! -d "$old_app" ] || return 1 ;;
+    esac
+    command rm "$@"
+}
+set -- "$TEST_ACTION" --install-dir ./apps --no-launch --repo fixture/release
 [ "$TEST_UPDATE" != 1 ] || set -- "$@" --update
 . "$TEST_INSTALLER"
 `;
@@ -180,6 +186,7 @@ function runInstaller(platform, action, close, update = false, custom = false, u
     fs.writeFileSync(path.join(app, 'uninstall.exe'), 'fixture');
     fs.writeFileSync(path.join(app, 'pulse-metric-studio.exe'), 'fixture');
     fs.writeFileSync(path.join(data, 'update-channel'), 'fixture/channel');
+    if (mac && failure === 'cleanup') fs.writeFileSync(path.join(data, 'update-error'), 'stale error');
     fs.writeFileSync(path.join(data, 'durable-state'), 'preserve');
     const harness = path.join(temporary, mac ? 'harness.sh' : 'harness.ps1');
     fs.writeFileSync(harness, mac ? shellHarness : powershellHarness);
@@ -200,10 +207,12 @@ function runInstaller(platform, action, close, update = false, custom = false, u
     const events = fs.existsSync(path.join(temporary, 'events')) ? fs.readFileSync(path.join(temporary, 'events'), 'utf8').trim().split(/\r?\n/) : [];
     const staged = fs.readdirSync(path.dirname(app)).filter((name) => name.startsWith('.Pulse Metric Studio.app.'));
     const backup = staged.find((name) => name.startsWith('.Pulse Metric Studio.app.old.'));
+    const channel = path.join(data, 'update-channel');
     return {
       status: result.status, output: result.stdout + result.stderr, events,
       version: fs.existsSync(path.join(app, 'version')) ? fs.readFileSync(path.join(app, 'version'), 'utf8').trim() : null,
-      channel: fs.existsSync(path.join(data, 'update-channel')),
+      channel: fs.existsSync(channel),
+      repository: fs.existsSync(channel) ? fs.readFileSync(channel, 'utf8').trim() : null,
       updateError: fs.existsSync(path.join(data, 'update-error')) ? fs.readFileSync(path.join(data, 'update-error'), 'utf8') : null,
       durable: fs.readFileSync(path.join(data, 'durable-state'), 'utf8'),
       staged,
@@ -349,6 +358,21 @@ test('macOS failed restore preserves the previous app and reports its location',
     assert.doesNotMatch(diagnostic, /put back/i);
     assert.ok(diagnostic.includes(`./apps/${result.staged[0]}`));
   }
+});
+
+test('macOS update warns and finishes when the old bundle cannot be removed', { skip: !shell }, () => {
+  const result = runInstaller('macOS', 'install', 'closed', true, false, '', false, false, 'cleanup');
+  assert.equal(result.version, 'new');
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.staged.length, 1);
+  assert.equal(result.backupVersion, 'old');
+  assert.match(result.output, /warning.*could not remove/i);
+  assert.ok(result.output.includes(`./apps/${result.staged[0]}`));
+  assert.match(result.output, /Installed Pulse Metric Studio v1\.2\.3/);
+  assert.equal(result.repository, 'fixture/release');
+  assert.equal(result.updateError, null);
+  assert.equal(result.events.filter((event) => event === 'launch').length, 1);
+  assert.deepEqual(result.downloads, []);
 });
 
 test('macOS uninstall leaves a different installation running with its update channel', { skip: !shell }, () => {
