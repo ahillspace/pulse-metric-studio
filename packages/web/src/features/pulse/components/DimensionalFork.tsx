@@ -507,7 +507,7 @@ export function DimensionalFork({
             aria-label="Search dimension values"
             placeholder={searchPlaceholder}
             value={search}
-            disabled={!fieldId || valueMode === null}
+            disabled={!fieldId || valueMode === null || allLoading}
             onChange={(event) => setSearch(event.target.value)}
           />
         </label>

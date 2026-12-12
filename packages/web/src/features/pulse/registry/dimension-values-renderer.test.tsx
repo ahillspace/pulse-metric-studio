@@ -18,13 +18,16 @@ function page(...labels: string[]): PulseDimensionValuePage {
 
 async function openRegionPicker(t: TestContext, values: typeof pulseDimensionalForkApi.values) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const globals = new Map(["window", "IS_REACT_ACT_ENVIRONMENT"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
   Object.defineProperty(globalThis, "window", { configurable: true, value: { setTimeout, clearTimeout } });
   let view!: ReactTestRenderer;
   t.after(() => {
     act(() => view?.unmount());
-    if (original) Object.defineProperty(globalThis, "window", original);
-    else Reflect.deleteProperty(globalThis, "window");
+    for (const [key, descriptor] of globals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
   });
   t.mock.method(pulseDimensionalForkApi, "fields", async () => ({
     fields: [{ id: "region", name: "Region", label: "Region", role: "dimension", dataType: "string", providerReference: {} }],
@@ -45,7 +48,9 @@ async function openRegionPicker(t: TestContext, values: typeof pulseDimensionalF
       />
     );
   }
-  await act(async () => { view = create(<Picker />); });
+  // Match createRoot's batching of updates from a completed read.
+  const options = { unstable_isConcurrent: true, createNodeMock: () => null };
+  await act(async () => { view = create(<Picker />, options); });
   const button = (label: string) => view.root.find((node) =>
     node.type === "button" && node.children.join("").startsWith(label));
   await act(async () => { button("Add filters").props.onClick(); });
@@ -85,4 +90,39 @@ test("Select all matches cannot stage the previous query during debounce or a pe
   await act(async () => { select().props.onClick(); });
   assert.deepEqual(picker.clauses()[0].values, page("East").values);
   assert.equal(picker.reason(), null);
+});
+
+test("Load all excludes competing searches and releases variant creation after selection", async (t) => {
+  const all = deferred<PulseDimensionValuePage>();
+  const reads: string[] = [];
+  const picker = await openRegionPicker(t, async (_ids, _field, query, options) => {
+    reads.push(options?.all ? "all" : query);
+    return all.promise;
+  });
+  await act(async () => { picker.button("Load all").props.onClick(); });
+  if (!picker.search().props.disabled) await picker.type("East");
+  await act(async () => { all.resolve(page("East", "West")); });
+  await act(async () => { t.mock.timers.tick(250); });
+  assert.equal(picker.search().props.disabled, false);
+  await picker.type("West");
+  assert.equal(picker.checkboxes().length, 1);
+  await act(async () => { picker.checkboxes()[0].props.onChange(); });
+  assert.equal(picker.reason(), null);
+  assert.deepEqual(picker.clauses()[0].values, page("West").values);
+  assert.deepEqual(reads, ["all"]);
+});
+
+test("search is available again after a failed Load all", async (t) => {
+  const picker = await openRegionPicker(t, async (_ids, _field, query, options) => {
+    if (options?.all) throw new Error("Load all failed");
+    return page(query);
+  });
+  await act(async () => { picker.button("Load all").props.onClick(); });
+  assert.equal(picker.reason(), "Filter values could not load.");
+  assert.equal(picker.search().props.disabled, false);
+  await picker.type("East");
+  await act(async () => { t.mock.timers.tick(250); });
+  await act(async () => { picker.button("Select all matches").props.onClick(); });
+  assert.equal(picker.reason(), null);
+  assert.deepEqual(picker.clauses()[0].values, page("East").values);
 });
