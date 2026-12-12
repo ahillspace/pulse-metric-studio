@@ -394,14 +394,15 @@ test("a fast sent throttle failure keeps its banner in results and disables anot
   const now = Date.now() + 6_000;
   t.mock.method(Date, "now", () => now);
   const fixture = await setup(t, "receipt-cooldown");
-  useRegistry.setState({ inventory: inventory(), loading: false, followState: null });
+  t.mock.method(registryApi, "inventory", async () => inventory());
+  t.mock.method(registryApi, "followState", async () => ({ ...completeReadState(), selectedGroupId: null }));
   t.mock.method(registryApi, "throttle", async () => ({ throttled: false, retryAt: null, serverTime: now, reason: null }));
   t.mock.method(registryApi, "fork", async () => decodeVariantResponse({ ok: false, status: 502 }, {
     attempted: 1, created: 0, existing: 0, failed: 1, pendingVisibility: 0, sent: true,
     throttle: { retryAt: now + 40_000, serverTime: now, reason: "throttle", sent: true },
     results: [{ sourceMetricId: "metric", status: "failed", creationStatus: "failed", sent: true, requestedSpecification: {}, error: "HTTP 429" }],
   }));
-  const renderer = await fixture.mount();
+  const renderer = await fixture.mount(true);
   act(() => renderer.root.findByProps({ "aria-label": "Select displayed metrics" }).props.onChange({ target: { checked: true } }));
   await act(async () => { await useRegistry.getState().fork({ version: 1, sourceMetricIds: ["metric"], clauses: [] }, new Map()); });
   const dialog = renderer.root.findAll(node => node.props.role === "dialog")[0];

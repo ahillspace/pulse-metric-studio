@@ -113,6 +113,19 @@ test("denied cached deletion leaves one usable results dialog without reopening 
   assert.match(html, /<button class="btn primary" type="button">Done<\/button>/);
   let view!: ReturnType<typeof create>;
   act(() => { view = create(<ExistingMetrics visible={false} />); });
+  const assertHidden = () => {
+    const escape = Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" });
+    act(() => { document.dispatchEvent(escape); });
+    assert.equal(escape.defaultPrevented, false, "another screen owns Escape while Manager is hidden");
+    assert.equal(view.root.findAllByProps({ role: "dialog" }).length, 0);
+    assert.equal(local.getState().results?.title, "Delete results");
+  };
+  assertHidden();
+  act(() => view.update(<ExistingMetrics visible />));
+  assert.equal(view.root.findAllByProps({ role: "dialog" }).length, 1);
+  act(() => view.update(<ExistingMetrics visible={false} />));
+  assertHidden();
+  act(() => view.update(<ExistingMetrics visible />));
   act(() => view.root.findAll((node) => node.type === "button" && node.children.includes("Done"))[0].props.onClick());
   act(() => view.unmount());
   assert.doesNotMatch(render(), /role="dialog"|Review deletion|Delete results/);
