@@ -33,6 +33,7 @@ import { sessionOwnerKey, type SessionOwner } from "../shell/session-events";
 type RegistryReceipt = RegistryActionResults & {
   terminated?: boolean;
   unsent?: PulseFollowOperation[];
+  retrying?: number;
 };
 
 interface RegistryState {
@@ -302,11 +303,18 @@ export function createRegistryController(
     const record = (
       scope: ReturnType<typeof capture>,
       results: RegistryReceipt,
+      retrying?: RegistryReceipt,
     ) =>
-      set((state) => ({
-        outcomes: { ...state.outcomes, [scope.key]: results },
-        ...(current(scope) ? { results } : {}),
-      }));
+      set((state) => {
+        if (retrying && state.outcomes[scope.key] !== retrying) return state;
+        const visible = retrying
+          ? scope.key === activeKey() && state.results === retrying
+          : current(scope);
+        return {
+          outcomes: { ...state.outcomes, [scope.key]: results },
+          ...(visible ? { results } : {}),
+        };
+      });
     const addMissingEvidence = (state: FollowState | null, metricIds: string[]) => {
       if (!state) state = { userFollowsByMetricId: {}, groupFollowsByMetricId: {}, followerCountsByMetricId: {}, errors: [], availabilityByMetricId: {} };
       const availabilityByMetricId = { ...state.availabilityByMetricId };
@@ -989,12 +997,25 @@ export function createRegistryController(
         if (Array.isArray(request)) operations = request;
         else {
           previous = request.retry;
-          if (previous !== get().results || previous.kind !== kind || !previous.unsent?.length)
+          if (previous !== get().results || previous !== get().outcomes[scope.key] || previous.kind !== kind || !previous.unsent?.length)
             throw new Error("This subscription receipt is no longer current. Review the latest results.");
           operations = previous.unsent;
         }
         if (!scope.context || get().busy || !get().mutationAvailable || get().cooldown) return operations;
-        set({ busy: kind });
+        // Navigation resets busy. Consume this receipt before dispatch so returning
+        // to the datasource cannot offer its unsent pairs a second time.
+        let retrying: RegistryReceipt | undefined;
+        if (previous) {
+          const keys = new Set(operations.map(operation => `${kind}:${followTargetOperationKey(operation)}`));
+          retrying = {
+            ...previous, unsent: undefined, retrying: operations.length,
+            summary: "Retrying unsent subscriptions.",
+            items: previous.items.map(item => keys.has(item.key)
+              ? { ...item, status: "pending", detail: undefined }
+              : item),
+          };
+          set({ busy: kind, results: retrying, outcomes: { ...get().outcomes, [scope.key]: retrying } });
+        } else set({ busy: kind });
         const job = beginJob(scope, operations.length);
         const labels = {
           metricLabels: new Map(
@@ -1080,7 +1101,7 @@ export function createRegistryController(
           finishedAt: Date.now(),
           items: previous ? mergeFollowTargetResults(previous.items, reconciled.items) : reconciled.items,
           unsent: reconciled.unsent,
-        });
+        }, retrying);
         if (sentCount > 0 && !terminated) {
           const ids = [...new Set(results.filter(result => result.sent !== false && result.status !== "not_attempted").map(result => result.metricId))];
           supersedeDetails(scope, ids);

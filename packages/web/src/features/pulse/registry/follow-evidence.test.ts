@@ -388,3 +388,43 @@ test("a retry belongs to the current session's exact receipt and cannot replay a
   assert.deepEqual(sent, [["USER", "GROUP"], ["USER"], ["USER"]]);
   assert.deepEqual(store.getState().results!.items.map(item => item.status), ["created", "unknown"]);
 });
+
+for (const phase of ["pending", "settled", "superseded"] as const) test(`returning to a datasource cannot replay a ${phase} subscription retry`, async () => {
+  const response = deferred<Awaited<ReturnType<RegistryApi["follow"]>>>();
+  const target = { id: session.userId, kind: "USER" as const };
+  const pair = { metricId: "metric", targetId: target.id, targetKind: target.kind };
+  let requests = 0;
+  const store = fixture({
+    follow: async () => {
+      requests++;
+      if (requests === 2) return response.promise;
+      return { results: [{ ...pair, status: "not_attempted", ok: false, sent: false }] };
+    },
+  });
+  const context = draft().context;
+  store.getState().setContext(context, "A", session);
+  await store.getState().follow("follow", [{ metricId: pair.metricId, target }], [], []);
+  const retry = store.getState().results!;
+  const running = store.getState().follow("follow", { retry }, [], []);
+  store.getState().setContext(draft("b").context, "B", session);
+  store.getState().setContext(context, "A", session);
+  try {
+    if (phase === "pending") {
+      await assert.rejects(store.getState().follow("follow", { retry }, [], []), /no longer current/);
+      assert.equal(store.getState().results?.unsent?.length ?? 0, 0);
+    } else if (phase === "superseded") {
+      store.getState().dismissResults();
+      await store.getState().follow("unfollow", [{ metricId: pair.metricId, target }], [], []);
+    }
+  } finally {
+    response.resolve({ results: [{ ...pair, status: "unknown", ok: false, sent: true }] });
+    await running;
+  }
+  const expected = phase === "superseded" ? "removed" : "unknown";
+  assert.equal(store.getState().results?.items[0].status, expected);
+  await assert.rejects(store.getState().follow("follow", { retry }, [], []), /no longer current/);
+  store.getState().setContext(draft("b").context, "B", session);
+  store.getState().setContext(context, "A", session);
+  assert.equal(store.getState().results?.items[0].status, expected);
+  assert.equal(requests, 2);
+});

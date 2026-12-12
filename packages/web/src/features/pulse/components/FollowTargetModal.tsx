@@ -62,8 +62,9 @@ export function FollowTargetModal({
   const [actionError, setActionError] = useState<string | null>(null);
   const [addingExisting, setAddingExisting] = useState(false);
   const [existingNotice, setExistingNotice] = useState<string | null>(null);
-  const retry = results?.unsent?.length && (results.kind === "follow" || results.kind === "unfollow")
-    ? { kind: results.kind, count: results.unsent.length, receipt: results }
+  const retryCount = results?.retrying ?? results?.unsent?.length;
+  const retry = retryCount && (results?.kind === "follow" || results?.kind === "unfollow")
+    ? { kind: results.kind, count: retryCount, receipt: results }
     : null;
   const optionRefs = useRef<Array<HTMLDivElement | null>>([]);
   const requestSeq = useRef(0);
@@ -234,9 +235,9 @@ export function FollowTargetModal({
       onClose={busy ? undefined : onClose}
       actions={<>
         <button className="btn" type="button" disabled={Boolean(busy)} onClick={onClose}>Close</button>
-        <button className="btn primary" type="button" disabled={Boolean(busy) || Boolean(cooldown)}
+        <button className="btn primary" type="button" disabled={Boolean(busy || retry.receipt.retrying || cooldown)}
           onClick={() => void run(retry.kind)}>
-          <BusyLabel busy={Boolean(busy)} idle={`Retry ${retry.count} unsent`} active="Retrying..." />
+          <BusyLabel busy={Boolean(retry.receipt.retrying)} idle={`Retry ${retry.count} unsent`} active="Retrying..." />
         </button>
       </>}
     >

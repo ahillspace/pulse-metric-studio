@@ -7,7 +7,7 @@ import { registryApi } from "../api/registry";
 import { unavailableFollowState } from "../follow-state";
 import { useRegistry } from "../registry/controller";
 import { RegistryResultsModal } from "../registry/views";
-import { draft, session } from "../testing/fixtures";
+import { deferred, draft, session } from "../testing/fixtures";
 import { FollowTargetModal } from "./FollowTargetModal";
 
 for (const kind of ["follow", "unfollow"] as const) test(`${kind} retries only unsent subscriptions and retains all outcomes after reopening`, async (t) => {
@@ -29,12 +29,14 @@ for (const kind of ["follow", "unfollow"] as const) test(`${kind} retries only u
   useRegistry.getState().setContext(context, kind, session);
   const metrics = ["Confirmed", "Uncertain", "Rejected", "Queued"].map(id => ({ id, label: id }));
   const sent: PulseFollowOperation[][] = [];
+  const retryResponse = deferred<void>();
   const success = kind === "follow" ? "followed" : "unfollowed";
   t.mock.method(registryApi, "throttle", async () => ({ throttled: false, retryAt: null, serverTime: Date.now(), reason: null }));
   t.mock.method(registryApi, "followTargets", async () => ({ targets: [], errors: [] }));
   t.mock.method(registryApi, "followState", async (ids: string[]) => unavailableFollowState(ids, "Unavailable"));
   t.mock.method(registryApi, kind, async (_context: unknown, operations: PulseFollowOperation[]) => {
     sent.push(operations);
+    if (sent.length === 2) await retryResponse.promise;
     return {
       results: operations.map(({ metricId, target }) => ({
         metricId, targetId: target.id, targetKind: target.kind,
@@ -58,6 +60,14 @@ for (const kind of ["follow", "unfollow"] as const) test(`${kind} retries only u
   assert.match(initialRows[1].children.join(""), /outcome unknown.*Check Tableau/);
   const retry = button(/^Retry 1 unsent$/).props.onClick;
   await act(async () => { retry(); retry(); });
+  try {
+    assert.equal(button(/^Retrying/).props.disabled, true);
+    const pending = renderer!.root.findByProps({ className: "result-list" }).findAllByType("li");
+    assert.match(pending[1].children.join(""), /outcome unknown.*Check Tableau/);
+    assert.ok(pending[3].children.includes("pending"));
+  } finally {
+    await act(async () => { retryResponse.resolve(); });
+  }
   assert.deepEqual(sent.map(batch => batch.map(op => op.metricId)), [["Confirmed", "Uncertain", "Rejected", "Queued"], ["Queued"]]);
   assert.equal(close.mock.callCount(), 1);
   act(() => renderer.unmount());
