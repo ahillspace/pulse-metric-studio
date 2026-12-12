@@ -90,6 +90,52 @@ test("disconnect cannot overlap activation and a rejected disconnect remains ret
   assert.equal(requests, 2);
 });
 
+for (const check of ["init", "refreshAccess"] as const) {
+  test(`a delayed ${check} request for an existing session cannot restore it after Disconnect`, async () => {
+    const delivered = deferred<void>();
+    let active = true;
+    const store = createConnectionController({
+      status: async (options) => {
+        await delivered.promise;
+        if (options?.restore !== false) active = true;
+        return active ? { connected: true, session } : { connected: false };
+      },
+      disconnect: async () => { active = false; return { ok: true }; },
+      datasources: async () => ({ datasources: [] }),
+    });
+    await store.getState().connected(session, session.connectionId);
+    const checking = store.getState()[check]();
+    await store.getState().disconnect();
+    delivered.resolve();
+    await checking;
+    assert.equal(active, false);
+    assert.equal(store.getState().session, null);
+  });
+}
+
+test("an expired session cannot start restoring during a connection change", async () => {
+  let restores = 0;
+  const store = createConnectionController({
+    status: async (options) => {
+      if (options?.restore === false) return { connected: false };
+      restores++;
+      return { connected: true, session };
+    },
+    disconnect: async () => ({ ok: true }),
+    datasources: async () => ({ datasources: [] }),
+  });
+  await store.getState().connected(session, session.connectionId);
+  assert.equal(store.getState().startAction(), true);
+  store.getState().expireSession(session);
+  await store.getState().init();
+  assert.equal(restores, 0);
+  assert.equal(store.getState().session, null);
+  store.getState().finishAction();
+  await store.getState().init();
+  assert.equal(restores, 1);
+  assert.deepEqual(store.getState().session, session);
+});
+
 test("expired authentication clears remote choices and shows a reconnect message", async () => {
   const store = createConnectionController({
     status: async () => ({ connected: true, session }),

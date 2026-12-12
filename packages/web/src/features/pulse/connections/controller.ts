@@ -51,12 +51,15 @@ export function createConnectionController(
     loadingDatasources: false,
     accessChecking: false,
     async init() {
+      if (get().connecting) return;
+      // Startup and disconnected retries can sign in. Keep connection changes blocked until status settles.
+      const restore = !get().session;
+      const request = ++generation;
       accessRequest++;
       sourceRequest++;
-      set({ accessChecking: false, loadingDatasources: false });
-      const request = ++generation;
+      set({ checked: !restore, accessChecking: false, loadingDatasources: false, error: null });
       try {
-        const status = await transport.status();
+        const status = await transport.status({ restore });
         if (request !== generation) return;
         authenticationExpiry = null;
         set({
@@ -152,7 +155,7 @@ export function createConnectionController(
       const current = () => request === accessRequest && ownerGeneration === generation && ownerKey === sessionOwnerKey(get().session);
       set({ accessChecking: true });
       try {
-        const status = await transport.status();
+        const status = await transport.status({ restore: false });
         if (!current()) return;
         if (!status.connected) { get().expireSession(owner); return; }
         if (!status.session || sessionOwnerKey(status.session) !== ownerKey) {
@@ -182,7 +185,6 @@ export function createConnectionController(
       authenticationExpiry = { before, after: ownerRevision };
     },
     startAction() {
-      // A saved profile may still be signing in while the connection list is already available.
       if (!get().checked || get().connecting) return false;
       set({ connecting: true, error: null });
       return true;

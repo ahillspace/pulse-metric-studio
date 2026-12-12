@@ -9,7 +9,7 @@ import { deferred, session } from "../testing/fixtures";
 import { ConnectCard } from "./Connect";
 import { useConnection } from "./controller";
 
-async function openConnections(t: TestContext, restore?: Promise<void>) {
+async function openConnections(t: TestContext, restore?: () => Promise<void>) {
   const original = useConnection.getState();
   const notices = useNotices.getState();
   let view!: ReactTestRenderer;
@@ -35,7 +35,7 @@ async function openConnections(t: TestContext, restore?: Promise<void>) {
   });
   t.mock.method(api, "status", async (options?: { restore?: boolean }) => {
     if (options?.restore !== false && connections.some((item) => item.isActive)) {
-      await restore;
+      await restore?.();
       active = true;
     }
     return active ? { connected: true, session } : { connected: false };
@@ -79,26 +79,38 @@ for (const { name, disconnect, target, connected } of [
   });
 }
 
-for (const succeeds of [true, false]) {
-  test(`saved connection deletion waits until startup restore ${succeeds ? "succeeds" : "fails"}`, async (t) => {
-    const pending = deferred<void>();
-    const card = await openConnections(t, pending.promise);
-    assert.deepEqual(card.options(), ["", session.connectionId, "other"]);
-    const removedEarly = await card.remove("other");
-    assert.equal(useConnection.getState().startAction(), false);
-    await act(async () => {
-      if (succeeds) pending.resolve();
-      else pending.reject(new Error("Status unavailable"));
-      await card.startup;
-    });
+for (const phase of ["startup", "retry"]) {
+  for (const succeeds of [true, false]) {
+    test(`saved connection deletion waits until ${phase} restore ${succeeds ? "succeeds" : "fails"}`, async (t) => {
+      const pending = deferred<void>();
+      let attempts = 0;
+      const card = await openConnections(t, async () => {
+        if (++attempts === 1 && phase === "retry") throw new Error("Initial status unavailable");
+        await pending.promise;
+      });
+      let status = card.startup;
+      if (phase === "retry") {
+        await status;
+        assert.deepEqual(card.view.root.findByProps({ role: "alert" }).children, ["Initial status unavailable"]);
+        act(() => { status = useConnection.getState().init(); });
+      }
+      assert.deepEqual(card.options(), ["", session.connectionId, "other"]);
+      const removedEarly = await card.remove("other");
+      assert.equal(useConnection.getState().startAction(), false);
+      await act(async () => {
+        if (succeeds) pending.resolve();
+        else pending.reject(new Error("Status unavailable"));
+        await status;
+      });
 
-    assert.equal(card.active(), succeeds);
-    assert.deepEqual(useConnection.getState().session, succeeds ? session : null);
-    assert.deepEqual(useConnection.getState().datasources, succeeds ? card.sources : []);
-    if (!succeeds) assert.deepEqual(card.view.root.findByProps({ role: "alert" }).children, ["Status unavailable"]);
-    assert.equal(removedEarly, false);
-    assert.equal(await card.remove("other"), true);
-    assert.deepEqual(card.options(), ["", session.connectionId]);
-    assert.deepEqual(useConnection.getState().session, succeeds ? session : null);
-  });
+      assert.equal(card.active(), succeeds);
+      assert.deepEqual(useConnection.getState().session, succeeds ? session : null);
+      assert.deepEqual(useConnection.getState().datasources, succeeds ? card.sources : []);
+      if (!succeeds) assert.deepEqual(card.view.root.findByProps({ role: "alert" }).children, ["Status unavailable"]);
+      assert.equal(removedEarly, false);
+      assert.equal(await card.remove("other"), true);
+      assert.deepEqual(card.options(), ["", session.connectionId]);
+      assert.deepEqual(useConnection.getState().session, succeeds ? session : null);
+    });
+  }
 }
