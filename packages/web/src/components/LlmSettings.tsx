@@ -38,7 +38,7 @@ type SetupStatus = Pick<LlmProviderStatus, 'installed' | 'configured' | 'healthy
 interface ProfileForm {
   id: string; label: string; protocol: LlmProtocol; baseUrl: string; model: string; authMode: LlmAuthMode;
   chatCompatibility?: LlmChatCompatibility;
-  savedAuth?: Pick<LlmProfilePublic, 'authMode' | 'hasSecret' | 'hasCredentialCommand' | 'credentialCommandHint' | 'headers'>;
+  savedProfile?: LlmProfilePublic;
   secret: string; hasSecret: boolean; clearSecret: boolean; headersText: string; headersDirty: boolean; clearHeaders: boolean; region: string; awsProfile: string; command: string; credentialCommand: string; hasCredentialCommand: boolean; credentialCommandHint: string | null; clearCredentialCommand: boolean; allowPrivateNetwork: boolean; source: 'environment' | 'saved' | 'new';
 }
 
@@ -47,7 +47,7 @@ const duplicateIdMessage = 'A provider already uses this ID. Choose a different 
 const emptyForm: ProfileForm = { id: '', label: '', protocol: 'opencode', baseUrl: '', model: '', authMode: 'none', secret: '', hasSecret: false, clearSecret: false, headersText: '{}', headersDirty: false, clearHeaders: false, region: '', awsProfile: '', command: 'opencode', credentialCommand: '', hasCredentialCommand: false, credentialCommandHint: null, clearCredentialCommand: false, allowPrivateNetwork: false, source: 'new' };
 
 function formFromProfile(profile: LlmProfilePublic): ProfileForm {
-  return { savedAuth: profile, chatCompatibility: profile.chatCompatibility ?? 'auto', id: profile.id, label: profile.label, protocol: profile.protocol, baseUrl: profile.baseUrl, model: profile.model, authMode: profile.authMode, secret: '', hasSecret: profile.hasSecret, clearSecret: false, headersText: JSON.stringify(profile.headers, null, 2), headersDirty: false, clearHeaders: false, region: profile.region, awsProfile: profile.awsProfile, command: profile.command, credentialCommand: '', hasCredentialCommand: profile.hasCredentialCommand, credentialCommandHint: profile.credentialCommandHint, clearCredentialCommand: false, allowPrivateNetwork: profile.allowPrivateNetwork, source: profile.source };
+  return { savedProfile: profile, chatCompatibility: profile.chatCompatibility ?? 'auto', id: profile.id, label: profile.label, protocol: profile.protocol, baseUrl: profile.baseUrl, model: profile.model, authMode: profile.authMode, secret: '', hasSecret: profile.hasSecret, clearSecret: false, headersText: JSON.stringify(profile.headers, null, 2), headersDirty: false, clearHeaders: false, region: profile.region, awsProfile: profile.awsProfile, command: profile.command, credentialCommand: '', hasCredentialCommand: profile.hasCredentialCommand, credentialCommandHint: profile.credentialCommandHint, clearCredentialCommand: false, allowPrivateNetwork: profile.allowPrivateNetwork, source: profile.source };
 }
 
 /** Saved commands are never sent back to the UI: send one only when it is new or being cleared. */
@@ -85,7 +85,7 @@ export function changeProfileProtocol(form: ProfileForm, protocol: LlmProtocol, 
     region: local ? '' : form.region,
     awsProfile: local ? '' : form.awsProfile,
     allowPrivateNetwork: local ? false : form.allowPrivateNetwork,
-    ...(clearsCredentials ? { savedAuth: undefined } : {}),
+    ...(clearsCredentials ? { savedProfile: undefined } : {}),
     secret: clearsCredentials ? '' : form.secret,
     hasSecret: clearsCredentials ? false : form.hasSecret,
     clearSecret: form.clearSecret || clearsCredentials && existing && form.hasSecret,
@@ -292,7 +292,11 @@ export function ProfileEditor({
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const modelRequestSequence = useRef(0);
-  const initialModelDefinition = useRef(existing ? { protocol: form.protocol, command: form.command } : null);
+  // Closing the modal unmounts this editor but keeps its draft in LlmBadge.
+  const { savedProfile } = form;
+  const initialModelDefinition = useRef(
+    existing && savedProfile?.protocol === form.protocol && savedProfile.command === form.command ? savedProfile : null,
+  );
   const set = <K extends keyof ProfileForm>(key: K, value: ProfileForm[K]) => setForm({ ...form, [key]: value });
   const http = ['openai-chat', 'openai-responses', 'anthropic-messages'].includes(form.protocol);
   const choice = providerChoice(form.protocol);
@@ -347,11 +351,10 @@ export function ProfileEditor({
     return () => { modelRequestSequence.current += 1; };
   }, [loadModels]);
 
-  const { savedAuth } = form;
-  const authChanged = savedAuth && savedAuth.authMode !== form.authMode;
-  const losesSavedValues = authChanged && (savedAuth.hasSecret || savedAuth.hasCredentialCommand || Object.keys(savedAuth.headers).length > 0);
+  const authChanged = savedProfile && savedProfile.authMode !== form.authMode;
+  const losesSavedValues = authChanged && (savedProfile.hasSecret || savedProfile.hasCredentialCommand || Object.keys(savedProfile.headers).length > 0);
   const changeAuth = (authMode: LlmAuthMode) => {
-    if (!savedAuth) {
+    if (!savedProfile) {
       setForm({
         ...form, authMode,
         ...((authMode === 'aws' || authMode === 'none') ? { secret: '', credentialCommand: '' } : {}),
@@ -360,7 +363,7 @@ export function ProfileEditor({
       return;
     }
     // Omitted values are retained only for the original authentication mode.
-    const saved = savedAuth.authMode === authMode ? savedAuth : undefined;
+    const saved = savedProfile.authMode === authMode ? savedProfile : undefined;
     setForm({
       ...form, authMode,
       secret: '', hasSecret: saved?.hasSecret ?? false, clearSecret: false,

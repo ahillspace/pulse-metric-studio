@@ -112,3 +112,34 @@ test('Add provider checks the latest profiles before saving after a failed list'
   await act(async () => { save().props.onClick(); });
   assert.deepEqual(writes, ['/api/llm/profiles/unique']);
 });
+
+test('reopening settings keeps an edited OpenCode command idle until Reload models', async t => {
+  const profile: LlmProfilePublic = {
+    ...gateway, id: 'opencode', label: 'OpenCode', protocol: 'opencode', authMode: 'none', command: 'opencode',
+    baseUrl: '', headers: {}, hasSecret: false, hasCredentialCommand: false, credentialCommandHint: null,
+  };
+  const commands: string[] = [];
+  const root = await openSettings(t, url => {
+    if (url === '/api/llm/profiles') return Response.json({ profiles: [profile] });
+    commands.push(new URL(url, 'https://local.test').searchParams.get('command')!);
+    return Response.json({ provider: 'opencode', selection: 'catalog', models: [{ id: 'model', label: 'Model' }] });
+  });
+  assert.deepEqual(commands, ['opencode']);
+  const draft = 'opencode --pure';
+  act(() => root.findByProps({ placeholder: 'opencode' }).props.onChange({ target: { value: draft } }));
+  act(() => root.findByProps({ 'aria-label': 'Close dialog' }).props.onClick());
+  await act(async () => { root.findByProps({ className: 'linkish llm-settings-button' }).props.onClick(); });
+  assert.equal(root.findByProps({ placeholder: 'opencode' }).props.value, draft);
+  assert.deepEqual(commands, ['opencode']);
+  const button = (text: string) => root.findAllByType('button').find(item => item.children.includes(text))!;
+  assert.equal(button('Save profile').props.disabled, true);
+  await act(async () => { button('Reload models').props.onClick(); });
+  assert.deepEqual(commands, ['opencode', draft]);
+  assert.equal(button('Save profile').props.disabled, false);
+
+  act(() => root.findByProps({ placeholder: 'opencode' }).props.onChange({ target: { value: profile.command } }));
+  act(() => root.findByProps({ placeholder: 'OpenCode' }).props.onChange({ target: { value: 'Renamed' } }));
+  act(() => root.findByProps({ 'aria-label': 'Close dialog' }).props.onClick());
+  await act(async () => { root.findByProps({ className: 'linkish llm-settings-button' }).props.onClick(); });
+  assert.deepEqual(commands, ['opencode', draft, 'opencode'], 'a label edit does not block discovery with the saved launcher');
+});
