@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
-import { clearSession, setSession, postJson, getJson, type TableauSession } from '@pulse-metric-studio/core';
+import { clearSession, setSession, postJson, getJson, TableauError, type TableauSession } from '@pulse-metric-studio/core';
 import { defaultDependencies } from '../application/registry-dependencies.js';
 import { followTargets, getFollowersDetail, getFollowState, unfollowTargets } from '../application/subscriptions.js';
 import Fastify from 'fastify';
@@ -74,6 +74,62 @@ test('unfollow leaves ambiguous follower IDs untouched and handles unrelated rec
   assert.match(results[0]!.error!, /follower type/i);
   assert.match(results[2]!.error!, /follower type/i);
   assert.deepEqual(deletes, ['/api/-/pulse/subscriptions/known-user']);
+});
+
+for (const limit of ['page', 'record'] as const) {
+  test(`unfollow scans a metric once per command when it reaches the local ${limit} limit`, async () => {
+    let reads = 0;
+    let recovered = false;
+    const deletes: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (init?.method === 'DELETE') {
+        deletes.push(url.pathname);
+        return new Response(null, { status: 204 });
+      }
+      if (url.searchParams.get('metric_id') === 'other') {
+        return Response.json({ subscriptions: [{ id: 'other-subscription', follower: { group_id: 'recipient-c' } }] });
+      }
+      reads++;
+      if (recovered) return Response.json({ subscriptions: [] });
+      const subscriptions = Array.from({ length: limit === 'record' ? 100 : 1 }, (_, index) => ({
+        id: `subscription-${reads}-${index}`,
+        follower: { user_id: reads === 1 && index === 0 ? 'recipient-a' : `user-${reads}-${index}` },
+      }));
+      return Response.json({ subscriptions, next_page_token: `page-${reads}` });
+    };
+
+    const results = await unfollowTargets(session, {
+      operations: [operations[0]!, { ...operations[2]!, metricId: 'other' }, operations[1]!],
+    });
+    assert.equal(reads, 20);
+    assert.deepEqual(results.map(({ status, sent }) => [status, sent]), [
+      ['failed', false], ['unfollowed', true], ['failed', false],
+    ]);
+    assert.match(results[0]!.error!, new RegExp(`local ${limit} limit`));
+    assert.equal(results[2]!.error, results[0]!.error);
+    assert.deepEqual(deletes, ['/api/-/pulse/subscriptions/other-subscription']);
+
+    recovered = true;
+    const [retry] = await unfollowTargets(session, { operations: [operations[0]!] });
+    assert.equal(retry?.status, 'not_followed');
+    assert.equal(reads, 21);
+  });
+}
+
+test('unfollow retries a transient lookup failure for the next recipient on the same metric', async () => {
+  let reads = 0;
+  const results = await unfollowTargets(session, { operations: operations.slice(0, 2) }, {
+    ...defaultDependencies,
+    listSubscriptions: async () => {
+      if (++reads === 1) throw new TableauError('Bad gateway', 502);
+      return [];
+    },
+  });
+  assert.equal(reads, 2);
+  assert.deepEqual(results.map(({ status, sent }) => [status, sent]), [
+    ['failed', false], ['not_followed', false],
+  ]);
 });
 
 test('unfollow rejects a mismatched later page before deleting any subscriptions', async () => {

@@ -524,6 +524,13 @@ export async function listSubscriptionPage(session: TableauSession, input: { met
   if (!input.metricId && subscriptions.some(record => !record.metricId)) throw new TableauError('Site subscriptions require metric identifiers.', 502);
   return { subscriptions: subscriptions.map(record => input.metricId ? { ...record, metricId: record.metricId ?? input.metricId } : record), nextPageToken: typeof next === 'string' && next ? next : null };
 }
+
+export class SubscriptionInventoryLimitError extends TableauError {
+  constructor(limit: 'record' | 'page') {
+    super(`Pulse follower inventory is partial at the local ${limit} limit.`, 502);
+  }
+}
+
 export async function listSubscriptionsForMetric(session: TableauSession, metricId: string): Promise<SubscriptionRecord[]> {
   const subscriptions: SubscriptionRecord[] = [], tokens = new Set<string>();
   let pageToken: string | undefined;
@@ -533,10 +540,10 @@ export async function listSubscriptionsForMetric(session: TableauSession, metric
     logTableauEvent({ event: 'tableau.subscriptions_page', metricId, page: page + 1, recordCount: result.subscriptions.length, hasNextPage: Boolean(result.nextPageToken) });
     if (!result.nextPageToken) return subscriptions;
     if (tokens.has(result.nextPageToken) || !result.subscriptions.length) throw new TableauError('Pulse follower inventory has an invalid continuation.', 502);
-    if (subscriptions.length >= 2000) throw new TableauError('Pulse follower inventory is partial at the local record limit.', 502);
+    if (subscriptions.length >= 2000) throw new SubscriptionInventoryLimitError('record');
     tokens.add(result.nextPageToken); pageToken = result.nextPageToken;
   }
-  throw new TableauError('Pulse follower inventory is partial at the local page limit.', 502);
+  throw new SubscriptionInventoryLimitError('page');
 }
 
 export interface SubscriptionWriteTarget {

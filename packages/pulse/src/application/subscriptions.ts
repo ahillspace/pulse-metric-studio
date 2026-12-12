@@ -25,6 +25,7 @@ import {
 } from "../pulse/provider-diagnostics.js";
 import {
   SubscriptionBatchInterrupted,
+  SubscriptionInventoryLimitError,
   SUBSCRIPTION_REQUEST_LIMIT,
   type FollowerCountBatchResult,
   type SubscriptionRecord,
@@ -543,7 +544,7 @@ export async function unfollowTargets(
   try {
     const results: FollowTargetOperationResult[] = [];
     const settle = (result: FollowTargetOperationResult) => { results.push(result); tableauMutationProgress.completed(); };
-    const subscriptionsByMetricId = new Map<string, SubscriptionRecord[]>();
+    const subscriptionsByMetricId = new Map<string, SubscriptionRecord[] | SubscriptionInventoryLimitError>();
     const pacer = new TableauMutationPacer();
     let terminated = false;
     let throttleError: TableauError | undefined;
@@ -566,11 +567,17 @@ export async function unfollowTargets(
       try {
         let subscriptions = subscriptionsByMetricId.get(operation.metricId);
         if (!subscriptions) {
-          subscriptions = await dependencies.listSubscriptions(
-            session,
-            operation.metricId,
-          );
+          try {
+            subscriptions = await dependencies.listSubscriptions(session, operation.metricId);
+          } catch (error) {
+            if (!(error instanceof SubscriptionInventoryLimitError)) throw error;
+            subscriptions = error;
+          }
           subscriptionsByMetricId.set(operation.metricId, subscriptions);
+        }
+        if (subscriptions instanceof SubscriptionInventoryLimitError) {
+          settle({ ...operationResult(operation, "failed", false, subscriptions.message), sent: false });
+          continue;
         }
         const candidates = subscriptions.filter(
           ({ follower }) => follower.id === operation.target.id,
