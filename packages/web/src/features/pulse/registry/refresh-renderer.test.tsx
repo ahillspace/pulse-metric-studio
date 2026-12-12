@@ -614,8 +614,7 @@ for (const [index, kind] of ["fork", "delete", "follow", "unfollow"].entries()) 
   assert.ok(Object.keys(useRegistry.getState().outcomes).some(key => key.includes(a)), "the pending mutation receipt remains attached to its original datasource");
 });
 
-for (const status of ["unknown", "not_attempted"] as const) test(`a late ${status} subscription retry leaves a new Follow dialog and its selection intact`, async (t) => {
-  const id = `retry-${status}`;
+async function pendingFollowRetry(t: import("node:test").TestContext, id: string, status: "unknown" | "not_attempted") {
   const fixture = await setup(t, id);
   const held = deferred<void>();
   const targets: string[] = [];
@@ -653,10 +652,18 @@ for (const status of ["unknown", "not_attempted"] as const) test(`a late ${statu
   await selectTarget(0);
   await act(async () => { action("Follow").props.onClick(); });
   await act(async () => { action("Retry 1 unsent").props.onClick(); });
-  try {
+  const closeRestoredProgress = async () => {
     await navigate("other");
     await navigate(id);
     act(() => renderer.root.findByProps({ role: "dialog" }).findByProps({ "aria-label": "Close dialog" }).props.onClick());
+  };
+  return { renderer, closeRestoredProgress, selectTarget, action, targets, held };
+}
+
+for (const status of ["unknown", "not_attempted"] as const) test(`a late ${status} subscription retry leaves a new Follow dialog and its selection intact`, async (t) => {
+  const { renderer, closeRestoredProgress, selectTarget, action, targets, held } = await pendingFollowRetry(t, `retry-${status}`, status);
+  try {
+    await closeRestoredProgress();
     await selectTarget(1);
     assert.ok(renderer.root.findByProps({ "aria-label": "Remove Later group" }));
   } finally {
@@ -669,4 +676,31 @@ for (const status of ["unknown", "not_attempted"] as const) test(`a late ${statu
   await act(async () => { action("Follow").props.onClick(); });
   assert.deepEqual(targets, [session.userId, session.userId, "later"]);
   assert.equal(useRegistry.getState().results?.items[0].status, "created");
+});
+
+for (const dialog of ["Followers", "Review deletion"] as const) test(`a late subscription receipt waits for ${dialog} to close and needs its own Escape`, async (t) => {
+  const { renderer, closeRestoredProgress, held } = await pendingFollowRetry(t, `retry-${dialog}`, "unknown");
+  const keys = new EventTarget();
+  const dialogs = () => renderer.root.findAllByProps({ role: "dialog" });
+  const escape = () => act(() => { keys.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" })); });
+  t.mock.method(registryApi, "followers", async () => ({ details: [] }));
+  t.mock.method(pulseApi, "previewDelete", async (input: Parameters<typeof pulseApi.previewDelete>[0]) =>
+    ({ ...input, previewFingerprint: "review", targets: [], warnings: [] }));
+  try {
+    await closeRestoredProgress();
+    Object.assign(document, { addEventListener: keys.addEventListener.bind(keys), removeEventListener: keys.removeEventListener.bind(keys) });
+    const label = dialog === "Followers" ? "View followers for metric" : "Delete definition metric";
+    await act(async () => { renderer.root.findByProps({ "aria-label": label }).props.onClick(); });
+    assert.equal(dialogs().length, 1);
+  } finally {
+    await act(async () => { held.resolve(); });
+  }
+  assert.equal(dialogs().length, 1, "only the active dialog should handle Escape");
+  assert.equal(useRegistry.getState().results?.items[0].status, "unknown");
+  escape();
+  assert.equal(dialogs().length, 1);
+  const row = dialogs()[0].findByProps({ className: "result-list" }).findByType("li");
+  assert.ok(row.children.includes("outcome unknown"));
+  escape();
+  assert.equal(dialogs().length, 0);
 });

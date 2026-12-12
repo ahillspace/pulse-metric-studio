@@ -266,6 +266,8 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
   const followerDefinition = followersOf
     ? definitionById.get(followersOf)
     : null;
+  const deletionReviewOpen = Boolean(registry.deletePlan || registry.deleteLoading || registry.deleteError);
+  const dialogOpen = followOpen || variantsOpen || Boolean(followerDefinition) || deletionReviewOpen;
   return (
     <section
       className="panel"
@@ -532,7 +534,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
           )}
         </div>
       </div>
-      {visible && registry.results && !followOpen && (
+      {visible && registry.results && !dialogOpen && (
         <RegistryResultsModal
           cooldown={registry.cooldown}
           results={registry.results}
@@ -556,9 +558,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
           <FollowersList definition={followerDefinition} />
         </Modal>
       )}
-      {(registry.deletePlan ||
-        registry.deleteLoading ||
-        registry.deleteError) && (
+      {deletionReviewOpen && (
         <Modal
           title="Review deletion"
           className="pulse-deletion-review"
