@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test, { type TestContext } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -163,6 +164,26 @@ test("Manager deletion review uses fresh names for renamed resources and a sibli
   assert.equal((html.match(/Followers unavailable/g) ?? []).length, 2);
   assert.match(html, /Some follower counts are unavailable/);
   assert.match(html, /Delete reviewed resources/);
+});
+
+test("deletion review wraps long names so their distinguishing suffixes stay visible", (t) => {
+  const render = reviewFixture(t);
+  const prefix = "MonthlyEnterpriseRevenue".repeat(5);
+  const html = render(useRegistry.getState().inventory!.definitions.map(({ definitionId, metrics }, index) => ({
+    kind: "definition", id: definitionId, definitionId, name: prefix + (index ? "South" : "North"),
+    inventoryComplete: true, affectedMetricIds: metrics.map(metric => metric.metricId),
+    affectedMetrics: metrics.map((metric, child) => ({
+      id: metric.metricId, name: prefix + (child ? "West" : "East"), followerCount: 2,
+    })),
+  })));
+  for (const suffix of ["North", "South", "East", "West"]) {
+    assert.ok(html.includes(`class="pulse-deletion-name">${prefix}${suffix}<`));
+  }
+  const css = readFileSync(new URL("../workflows.css", import.meta.url), "utf8");
+  const name = css.match(/\.pulse-deletion-review \.pulse-deletion-name\s*\{([^}]+)\}/)?.[1];
+  assert.ok(name);
+  assert.match(name, /white-space:\s*normal;/);
+  assert.match(name, /overflow-wrap:\s*anywhere;/);
 });
 
 test("named definition children retain exact identities when their filter summaries collide", (t) => {

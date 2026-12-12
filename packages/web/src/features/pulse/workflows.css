@@ -1494,9 +1494,8 @@
 }
 .pulse-deletion-review .pulse-deletion-name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .pulse-deletion-review .pulse-deletion-kind {
   display: block;

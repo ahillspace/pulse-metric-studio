@@ -274,11 +274,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
     const metrics = matchesReviewedSnapshot && metricById.get(id)?.definitionId === definitionId ? metricById : undefined;
     const sibling = metrics && siblingLabels.get(id)?.review;
     const label = reviewedMetricLabel(id, metrics, name, sibling);
-    return (
-      <Tag className="pulse-deletion-name" style={label === sibling ? { whiteSpace: "normal", overflowWrap: "anywhere" } : undefined}>
-        {label}
-      </Tag>
-    );
+    return <Tag className="pulse-deletion-name">{label}</Tag>;
   };
   const deletionReviewOpen = Boolean(registry.deletePlan || registry.deleteLoading || registry.deleteError);
   const dialogOpen = followOpen || variantsOpen || Boolean(followerDefinition) || deletionReviewOpen;
