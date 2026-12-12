@@ -156,8 +156,6 @@ export function createRegistryController(
   type CachedInventory = { inventory: PulseInventoryResponse; followState: FollowState | null; loadedAt: number; operation: InventoryIdentity };
   const cache = new Map<string, CachedInventory>();
   const pending = new Map<string, InventoryRead>();
-  // Dismissing progress hides the dialog. Only a newer receipt supersedes the retry.
-  const pendingRetries = new Map<string, RegistryReceipt>();
   const providerOperations = new Map<string, number>();
   const trailingStatus = new Map<string, ReturnType<typeof setTimeout>>();
   const detailScopes = new Map<string, DetailScope>();
@@ -201,6 +199,15 @@ export function createRegistryController(
   return create<RegistryState>((set, get) => {
     const activeKey = () => key(get().context, get().owner);
     const capture = () => ({ context: get().context, owner: get().owner, key: activeKey(), generation });
+    // Navigation permits overlapping mutations. Once a newer receipt exists,
+    // older jobs for that datasource must not replace it, even after dismissal.
+    const receiptWriters = new Set<ReturnType<typeof capture>>();
+    const supersedeOlderReceipts = (scope: ReturnType<typeof capture>) => {
+      for (const writer of receiptWriters) {
+        if (writer.key === scope.key && writer.generation < scope.generation)
+          receiptWriters.delete(writer);
+      }
+    };
     const current = (scope: ReturnType<typeof capture>) =>
       scope.generation === generation &&
       scope.key === activeKey();
@@ -223,6 +230,7 @@ export function createRegistryController(
      * sent as soon as that job reports in.
      */
     const beginJob = (scope: ReturnType<typeof capture>, total: number | null) => {
+      receiptWriters.add(scope);
       let id: string | null = null;
       let before = 0;
       let stopReason: PulseMutationJobStatus["stopReason"] = null;
@@ -292,6 +300,7 @@ export function createRegistryController(
         /** Why the server stopped a request's job; null unless the server reported a stop. */
         get stopReason(): PulseMutationJobStatus["stopReason"] { return stopReason; },
         end() {
+          receiptWriters.delete(scope);
           if (activeJob === handle) activeJob = null;
           if (current(scope)) set({ job: null });
         },
@@ -307,11 +316,11 @@ export function createRegistryController(
     const record = (
       scope: ReturnType<typeof capture>,
       results: RegistryReceipt,
-      retrying?: RegistryReceipt,
+      retry = false,
     ) => {
-      if (retrying && pendingRetries.get(scope.key) !== retrying) return;
-      pendingRetries.delete(scope.key);
-      const visible = retrying ? scope.key === activeKey() : current(scope);
+      if (!receiptWriters.has(scope)) return;
+      supersedeOlderReceipts(scope);
+      const visible = retry ? scope.key === activeKey() : current(scope);
       set((state) => ({
         outcomes: { ...state.outcomes, [scope.key]: results },
         ...(visible ? { results } : {}),
@@ -1007,17 +1016,16 @@ export function createRegistryController(
         if (!scope.context || get().busy || !get().mutationAvailable || get().cooldown) return operations;
         // Navigation resets busy. Consume this receipt before dispatch so returning
         // to the datasource cannot offer its unsent pairs a second time.
-        let retrying: RegistryReceipt | undefined;
         if (previous) {
           const keys = new Set(operations.map(operation => `${kind}:${followTargetOperationKey(operation)}`));
-          retrying = {
+          const retrying: RegistryReceipt = {
             ...previous, unsent: undefined, retrying: operations.length,
             summary: "Retrying unsent subscriptions.",
             items: previous.items.map(item => keys.has(item.key)
               ? { ...item, status: "pending", detail: undefined }
               : item),
           };
-          pendingRetries.set(scope.key, retrying);
+          supersedeOlderReceipts(scope);
           set({ busy: kind, results: retrying, outcomes: { ...get().outcomes, [scope.key]: retrying } });
         } else set({ busy: kind });
         const job = beginJob(scope, operations.length);
@@ -1106,7 +1114,7 @@ export function createRegistryController(
           items: previous ? mergeFollowTargetResults(previous.items, reconciled.items) : reconciled.items,
           unsent: reconciled.unsent,
           dialogId,
-        }, retrying);
+        }, Boolean(previous));
         if (sentCount > 0 && !terminated) {
           const ids = [...new Set(results.filter(result => result.sent !== false && result.status !== "not_attempted").map(result => result.metricId))];
           supersedeDetails(scope, ids);

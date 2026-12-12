@@ -435,3 +435,50 @@ for (const phase of ["pending", "settled", "dismissed", "superseded", "supersede
   assert.equal(store.getState().results?.items[0].status, expected);
   assert.equal(requests, 2);
 });
+
+for (const phase of ["pending", "settled", "dismissed"] as const) test(`an older follow response cannot replace a newer ${phase} retry receipt after navigation`, async () => {
+  const older = deferred<void>();
+  const retry = deferred<void>();
+  const target = { id: session.userId, kind: "USER" as const };
+  let attempts = 0;
+  const store = fixture({
+    follow: async (_context, [{ metricId }]) => {
+      const pair = { metricId, targetKind: target.kind, targetId: target.id };
+      if (metricId === "older") {
+        await older.promise;
+        return { results: [{ ...pair, status: "followed", sent: true, ok: true }] };
+      }
+      if (++attempts === 1)
+        return { results: [{ ...pair, status: "not_attempted", sent: false, ok: false }] };
+      await retry.promise;
+      return { results: [{ ...pair, status: "unknown", sent: true, ok: false }] };
+    },
+  });
+  const context = draft().context;
+  const returnToA = () => {
+    store.getState().setContext(draft("b").context, "B", session);
+    store.getState().setContext(context, "A", session);
+  };
+  store.getState().setContext(context, "A", session);
+  const first = store.getState().follow("follow", [{ metricId: "older", target }], [], []);
+  returnToA();
+  await store.getState().follow("follow", [{ metricId: "newer", target }], [], []);
+  const second = store.getState().follow("follow", { retry: store.getState().results! }, [], []);
+  if (phase === "pending") {
+    older.resolve();
+    await first;
+  }
+  retry.resolve();
+  await second;
+  assert.equal(store.getState().results?.items[0].status, "unknown");
+  if (phase === "dismissed") store.getState().dismissResults();
+  if (phase !== "pending") {
+    older.resolve();
+    await first;
+  }
+  returnToA();
+  const result = store.getState().results;
+  if (phase === "dismissed") assert.equal(result, null);
+  else assert.deepEqual(result?.items.map(item => [item.metricId, item.status]), [["newer", "unknown"]]);
+  assert.equal(attempts, 2);
+});
