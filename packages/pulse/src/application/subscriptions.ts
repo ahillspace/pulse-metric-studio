@@ -572,10 +572,23 @@ export async function unfollowTargets(
           );
           subscriptionsByMetricId.set(operation.metricId, subscriptions);
         }
-        const matches = subscriptions.filter(
-          (subscription) =>
-            subscription.follower.id === operation.target.id &&
-            subscription.follower.type === operation.target.kind,
+        const candidates = subscriptions.filter(
+          ({ follower }) => follower.id === operation.target.id,
+        );
+        if (candidates.some(({ follower }) => follower.type === "UNKNOWN")) {
+          settle({
+            ...operationResult(
+              operation,
+              "failed",
+              false,
+              "Tableau returned a matching ID with an unsupported follower type. No subscriptions were removed for this target.",
+            ),
+            sent: false,
+          });
+          continue;
+        }
+        const matches = candidates.filter(
+          ({ follower }) => follower.type === operation.target.kind,
         );
         if (!matches.length) {
           settle({ ...operationResult(operation, "not_followed", true), sent: false });
@@ -728,7 +741,7 @@ export async function getFollowersDetail(
     entries,
     PROVIDER_CONCURRENCY,
     async ([key, follower]) => {
-      if (follower.name) {
+      if (follower.name && follower.type !== "UNKNOWN") {
         resolvedNames.set(key, { name: follower.name });
         return;
       }
@@ -761,7 +774,7 @@ export async function getFollowersDetail(
         return;
       }
       resolvedNames.set(key, {
-        name: follower.id,
+        name: follower.name ?? follower.id,
         diagnostic: {
           message: `Follower ${follower.id} has an unsupported follower type.`,
         },

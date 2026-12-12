@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 import { clearSession, setSession, postJson, getJson, type TableauSession } from '@pulse-metric-studio/core';
 import { defaultDependencies } from '../application/registry-dependencies.js';
-import { followTargets, getFollowState, unfollowTargets } from '../application/subscriptions.js';
+import { followTargets, getFollowersDetail, getFollowState, unfollowTargets } from '../application/subscriptions.js';
 import Fastify from 'fastify';
 import { registerPulseRoutes } from './routes.js';
 const originalFetch = globalThis.fetch;
@@ -34,6 +34,46 @@ test('a targeted read cannot attribute a follower from another metric to the req
   const state = await getFollowState(session, session.userId, [], ['metric'], { detail: true });
   assert.equal(state.userFollowsByMetricId.metric, undefined);
   assert.equal(state.availabilityByMetricId.metric?.relationshipStatus, 'unavailable');
+});
+
+test('a display name does not resolve an unknown follower type', async () => {
+  globalThis.fetch = async () => Response.json({
+    subscriptions: [{ follower: { id: 'recipient-a', name: 'Sales' } }],
+  });
+
+  const [detail] = await getFollowersDetail(session, ['metric']);
+  assert.equal(detail?.status, 'partial');
+  assert.deepEqual(detail.followers, [{ id: 'recipient-a', name: 'Sales', type: 'UNKNOWN' }]);
+  assert.match(detail.errors.join(' '), /unsupported follower type/i);
+});
+
+test('unfollow leaves ambiguous follower IDs untouched and handles unrelated recipients', async () => {
+  const deletes: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    if (init?.method === 'DELETE') {
+      deletes.push(new URL(String(input)).pathname);
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({ subscriptions: [
+      { id: 'untyped-user', follower: { id: 'recipient-a', name: 'Sales' } },
+      { id: 'known-user', follower: { user_id: 'recipient-b' } },
+      { id: 'known-group', follower: { group_id: 'recipient-c' } },
+      { id: 'untyped-group', follower: { id: 'recipient-c' } },
+    ] });
+  };
+
+  const results = await unfollowTargets(session, {
+    operations: [...operations, { metricId: 'metric', target: { id: 'absent', kind: 'GROUP' } }],
+  });
+  assert.deepEqual(results.map(({ status, ok, sent }) => [status, ok, sent]), [
+    ['failed', false, false],
+    ['unfollowed', true, true],
+    ['failed', false, false],
+    ['not_followed', true, false],
+  ]);
+  assert.match(results[0]!.error!, /follower type/i);
+  assert.match(results[2]!.error!, /follower type/i);
+  assert.deepEqual(deletes, ['/api/-/pulse/subscriptions/known-user']);
 });
 
 test('unfollow rejects a mismatched later page before deleting any subscriptions', async () => {
