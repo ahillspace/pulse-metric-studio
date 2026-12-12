@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { registryScopeKey, useRegistry } from "../registry/controller";
 import {
   buildFollowTargetOperations,
@@ -9,7 +9,7 @@ import {
   resolveCurrentUserFollowTarget,
   type FollowTargetChoice,
 } from "../follow-target-actions";
-import { registryActionLabel } from "../registry-actions";
+import { registryActionLabel, registryActionOutcome } from "../registry-actions";
 import { CooldownBanner, type RegistryCooldown } from "../registry/CooldownBanner";
 import { JobProgress } from "../registry/JobProgress";
 import { BusyLabel, Modal } from "./ui";
@@ -49,6 +49,8 @@ export function FollowTargetModal({
   currentUserName,
   onClose,
 }: FollowTargetModalProps) {
+  const dialogId = useId();
+  const mounted = useRef(false);
   const results = useRegistry((state) => state.results);
   const job = useRegistry((state) => state.job);
   const cancelJob = useRegistry((state) => state.cancelJob);
@@ -62,7 +64,7 @@ export function FollowTargetModal({
   const [actionError, setActionError] = useState<string | null>(null);
   const [addingExisting, setAddingExisting] = useState(false);
   const [existingNotice, setExistingNotice] = useState<string | null>(null);
-  const retryCount = results?.retrying ?? results?.unsent?.length;
+  const retryCount = results?.dialogId === dialogId ? results.retrying ?? results.unsent?.length : 0;
   const retry = retryCount && (results?.kind === "follow" || results?.kind === "unfollow")
     ? { kind: results.kind, count: retryCount, receipt: results }
     : null;
@@ -73,7 +75,7 @@ export function FollowTargetModal({
   const contextScope = useRegistry((state) => registryScopeKey(state.context, state.owner));
   const currentScope = () => {
     const state = useRegistry.getState();
-    return contextScope === registryScopeKey(state.context, state.owner);
+    return mounted.current && contextScope === registryScopeKey(state.context, state.owner);
   };
 
   useEffect(() => {
@@ -115,8 +117,10 @@ export function FollowTargetModal({
   };
 
   useEffect(() => {
+    mounted.current = true;
     void loadTargets();
     return () => {
+      mounted.current = false;
       requestSeq.current += 1;
     };
   }, []);
@@ -211,9 +215,9 @@ export function FollowTargetModal({
     setActionError(null);
     try {
       const request = retry ? { retry: retry.receipt } : buildFollowTargetOperations(metrics, selected);
-      await registry.follow(kind, request, metrics, selected);
+      await registry.follow(kind, request, metrics, selected, dialogId);
       const receipt = useRegistry.getState().results;
-      if (currentScope() && receipt && !receipt.unsent?.length) onClose();
+      if (currentScope() && receipt?.dialogId === dialogId && !receipt.unsent?.length) onClose();
     } catch (error) {
       if (currentScope()) setActionError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -229,6 +233,19 @@ export function FollowTargetModal({
       Follow operation failed: {actionError}
     </div>
   );
+  const earlier = results && results.dialogId !== dialogId && (results.kind === "follow" || results.kind === "unfollow")
+    ? results : null;
+  const resultList = results && (earlier || retry) && (
+    <ul className="result-list" aria-label={earlier ? "Earlier subscription results" : "Subscription results"}>
+      {results.items.map(item => (
+        <li key={item.key}>
+          <strong>{item.metricLabel}</strong> - {item.targetLabel}:{" "}
+          {registryActionLabel(results.kind, item)}
+          {item.detail ? ` - ${item.detail}` : ""}
+        </li>
+      ))}
+    </ul>
+  );
   if (retry) return (
     <Modal
       title={retry.receipt.title}
@@ -243,15 +260,7 @@ export function FollowTargetModal({
     >
       {progress}
       <p className="warning-banner" role="status">Retry sends only the subscriptions that were not sent.</p>
-      <ul className="result-list" aria-label="Subscription results">
-        {retry.receipt.items.map(item => (
-          <li key={item.key}>
-            <strong>{item.metricLabel}</strong> - {item.targetLabel}:{" "}
-            {registryActionLabel(retry.kind, item)}
-            {item.detail ? ` - ${item.detail}` : ""}
-          </li>
-        ))}
-      </ul>
+      {resultList}
       {failure}
     </Modal>
   );
@@ -295,6 +304,12 @@ export function FollowTargetModal({
       }
     >
       {progress}
+      {earlier && (
+        <details className="pulse-results-detail">
+          <summary>Earlier {earlier.kind} results{registryActionOutcome(earlier.items) === "success" ? "" : " need attention"}</summary>
+          {resultList}
+        </details>
+      )}
       <div className="pulse-follow-search-row">
         <label htmlFor="pulse-follow-search">Search users or groups</label>
         <div className="pulse-follow-search-control">

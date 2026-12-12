@@ -34,6 +34,7 @@ type RegistryReceipt = RegistryActionResults & {
   terminated?: boolean;
   unsent?: PulseFollowOperation[];
   retrying?: number;
+  dialogId?: string;
 };
 
 interface RegistryState {
@@ -94,6 +95,7 @@ interface RegistryState {
     request: PulseFollowOperation[] | { retry: RegistryReceipt },
     metrics: Array<{ id: string; label: string }>,
     targets: FollowTargetChoice[],
+    dialogId?: string,
   ) => Promise<PulseFollowOperation[]>;
   loadTargets: (refresh?: boolean) => ReturnType<RegistryApi["followTargets"]>;
   invalidateTargets: (owner?: SessionOwner | null) => void;
@@ -990,14 +992,15 @@ export function createRegistryController(
         delete outcomes[context && disconnectedOwner ? key(context, disconnectedOwner) : activeKey()];
         set({ results: null, outcomes });
       },
-      async follow(kind, request, metrics, targets) {
+      async follow(kind, request, metrics, targets, dialogId) {
         const scope = capture();
         let operations: PulseFollowOperation[];
         let previous: RegistryReceipt | undefined;
         if (Array.isArray(request)) operations = request;
         else {
           previous = request.retry;
-          if (previous !== get().results || previous !== get().outcomes[scope.key] || previous.kind !== kind || !previous.unsent?.length)
+          if (previous !== get().results || previous !== get().outcomes[scope.key] ||
+              previous.dialogId !== dialogId || previous.kind !== kind || !previous.unsent?.length)
             throw new Error("This subscription receipt is no longer current. Review the latest results.");
           operations = previous.unsent;
         }
@@ -1102,6 +1105,7 @@ export function createRegistryController(
           finishedAt: Date.now(),
           items: previous ? mergeFollowTargetResults(previous.items, reconciled.items) : reconciled.items,
           unsent: reconciled.unsent,
+          dialogId,
         }, retrying);
         if (sentCount > 0 && !terminated) {
           const ids = [...new Set(results.filter(result => result.sent !== false && result.status !== "not_attempted").map(result => result.metricId))];

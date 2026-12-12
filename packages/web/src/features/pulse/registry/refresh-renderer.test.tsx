@@ -613,3 +613,60 @@ for (const [index, kind] of ["fork", "delete", "follow", "unfollow"].entries()) 
   assert.equal(useRegistry.getState().busy, null);
   assert.ok(Object.keys(useRegistry.getState().outcomes).some(key => key.includes(a)), "the pending mutation receipt remains attached to its original datasource");
 });
+
+for (const status of ["unknown", "not_attempted"] as const) test(`a late ${status} subscription retry leaves a new Follow dialog and its selection intact`, async (t) => {
+  const id = `retry-${status}`;
+  const fixture = await setup(t, id);
+  const held = deferred<void>();
+  const targets: string[] = [];
+  useRegistry.getState().invalidateTargets();
+  t.after(() => useRegistry.getState().invalidateTargets(session));
+  t.mock.method(registryApi, "inventory", async () => inventory());
+  t.mock.method(registryApi, "throttle", async () => ({ throttled: false, retryAt: null, serverTime: Date.now(), reason: null }));
+  t.mock.method(registryApi, "followState", async () => completeReadState());
+  t.mock.method(registryApi, "followTargets", async () => ({
+    targets: [{ id: "later", kind: "GROUP", name: "Later group" }], errors: [],
+  }));
+  t.mock.method(registryApi, "follow", async (_context: unknown, operations: Parameters<RegistryApi["follow"]>[1]) => {
+    targets.push(...operations.map(operation => operation.target.id));
+    if (targets.length === 2) await held.promise;
+    const outcome = targets.length === 1 ? "not_attempted" : targets.length === 2 ? status : "followed";
+    return { results: operations.map(({ metricId, target }) => ({
+      metricId, targetId: target.id, targetKind: target.kind, status: outcome,
+      sent: outcome !== "not_attempted", ok: outcome === "followed",
+    })) };
+  });
+  const renderer = await fixture.mount(true);
+  const current = useAuthor.getState().entries[id];
+  const navigate = (destination: string) => act(async () => {
+    const record = draft(destination);
+    useAuthor.setState({ entries: { [id]: { ...current, record } } });
+    useRegistry.getState().setContext(record.context, destination, session);
+  });
+  const action = (label: string) => renderer.root.find(node => node.type === "button" &&
+    node.findAllByType("span").some(span => span.children.includes(label)));
+  const selectTarget = async (index: number) => {
+    act(() => renderer.root.findByProps({ "aria-label": "Select displayed metrics" }).props.onChange({ target: { checked: true } }));
+    await act(async () => { renderer.root.findByType("section").find(node => node.type === "button" && node.children.includes("Follow / Unfollow")).props.onClick(); });
+    act(() => renderer.root.findAllByProps({ role: "option" })[index].props.onMouseDown({ preventDefault() {} }));
+  };
+  await selectTarget(0);
+  await act(async () => { action("Follow").props.onClick(); });
+  await act(async () => { action("Retry 1 unsent").props.onClick(); });
+  try {
+    await navigate("other");
+    await navigate(id);
+    act(() => renderer.root.findByProps({ role: "dialog" }).findByProps({ "aria-label": "Close dialog" }).props.onClick());
+    await selectTarget(1);
+    assert.ok(renderer.root.findByProps({ "aria-label": "Remove Later group" }));
+  } finally {
+    await act(async () => { held.resolve(); });
+  }
+  assert.equal(renderer.root.findAllByProps({ "aria-label": "Remove Later group" }).length, 1);
+  const earlier = renderer.root.findByProps({ "aria-label": "Earlier subscription results" });
+  assert.ok(earlier.findByType("li").children.includes(status === "unknown" ? "outcome unknown" : "not sent"));
+  assert.equal(action("Follow").props.disabled, false);
+  await act(async () => { action("Follow").props.onClick(); });
+  assert.deepEqual(targets, [session.userId, session.userId, "later"]);
+  assert.equal(useRegistry.getState().results?.items[0].status, "created");
+});
