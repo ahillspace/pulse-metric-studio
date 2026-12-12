@@ -161,6 +161,8 @@ export function DimensionalFork({
       clauses.find((clause) => clause.fieldId === fieldId) ??
       inherited.find((filter) => filter.fieldId === fieldId);
     const stagedValues = existingClause?.values ?? [];
+    // The mode controls are already live while the count is pending.
+    setExclude(existingClause?.exclude ?? false);
     setValuesLoading(true);
     void (async () => {
       try {
@@ -176,7 +178,6 @@ export function DimensionalFork({
         setValueContext(`${sourceContextKey}\u0000${fieldId}`);
         setKnownValues(uniqueDimensionValues(stagedValues));
         setSelectedKeys(new Set(stagedValues.map((entry) => entry.key)));
-        setExclude(existingClause?.exclude ?? false);
 
         if (mode !== "fetch-all") return;
         const page = await read(() => pulseDimensionalForkApi.values(
