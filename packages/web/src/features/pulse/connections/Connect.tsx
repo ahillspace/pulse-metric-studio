@@ -17,6 +17,7 @@ import {
   type TableauSessionInfo,
 } from "../../../tableau-connections-api";
 export function ConnectCard() {
+  const checked = useConnection((state) => state.checked);
   const connecting = useConnection((state) => state.connecting);
   const storeError = useConnection((state) => state.error);
 
@@ -371,7 +372,7 @@ export function ConnectCard() {
           Use a Personal Access Token from your Tableau Cloud or Server account
           (Account settings &rarr; Personal access tokens).
         </p>
-        <fieldset className="connect-grid" disabled={connecting}>
+        <fieldset className="connect-grid" disabled={!checked || connecting}>
           <label className="full">
             Saved connection
             <select

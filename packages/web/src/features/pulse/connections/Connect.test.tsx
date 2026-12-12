@@ -1,13 +1,62 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { api } from "../../../api/client";
 import { tableauConnectionsApi, type ConnectionSummary } from "../../../tableau-connections-api";
 import { useNotices } from "../shell/notifications";
-import { session } from "../testing/fixtures";
+import { deferred, session } from "../testing/fixtures";
 import { ConnectCard } from "./Connect";
 import { useConnection } from "./controller";
+
+async function openConnections(t: TestContext, restore?: Promise<void>) {
+  const original = useConnection.getState();
+  const notices = useNotices.getState();
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view?.unmount());
+    useConnection.setState(original, true);
+    useNotices.setState(notices, true);
+  });
+
+  const saved: ConnectionSummary = {
+    id: session.connectionId, label: "Current", isActive: true,
+    serverUrl: session.serverUrl, siteContentUrl: session.siteContentUrl,
+    patName: "Current", storageKind: "encrypted", credentialRef: null,
+  };
+  let active = false;
+  let connections = [saved, { ...saved, id: "other", label: "Other", isActive: false }];
+  t.mock.method(tableauConnectionsApi, "listCredentialRetirements", async () => []);
+  t.mock.method(tableauConnectionsApi, "list", async () => connections);
+  t.mock.method(tableauConnectionsApi, "delete", async (id: string) => {
+    if (id === saved.id) active = false;
+    connections = connections.filter((item) => item.id !== id);
+    return { ok: true, credentialDisposition: "database" };
+  });
+  t.mock.method(api, "status", async (options?: { restore?: boolean }) => {
+    if (options?.restore !== false && connections.some((item) => item.isActive)) {
+      await restore;
+      active = true;
+    }
+    return active ? { connected: true, session } : { connected: false };
+  });
+  t.mock.method(api, "disconnect", async () => { active = false; return { ok: true }; });
+  const sources = [{ luid: "one", name: "Sales", projectName: "" }];
+  t.mock.method(api, "datasources", async () => ({ datasources: sources }));
+
+  const startup = useConnection.getState().init();
+  await act(async () => { view = create(<ConnectCard />); });
+  const button = (label: string) => view.root.find((node) => node.type === "button" && node.children.includes(label));
+  const options = () => view.root.findAllByType("option").map((node) => node.props.value);
+  async function remove(target: string) {
+    if (view.root.findByType("fieldset").props.disabled) return false;
+    act(() => view.root.findByType("select").props.onChange({ target: { value: target } }));
+    act(() => button("Delete saved connection...").props.onClick());
+    await act(async () => { button("Confirm delete").props.onClick(); });
+    return true;
+  }
+  return { view, startup, sources, active: () => active, options, remove };
+}
 
 for (const { name, disconnect, target, connected } of [
   { name: "deleting another saved connection preserves Disconnect", disconnect: true, target: "other", connected: false },
@@ -15,52 +64,41 @@ for (const { name, disconnect, target, connected } of [
   { name: "deleting the current connection clears the session", disconnect: false, target: session.connectionId, connected: false },
 ]) {
   test(name, async (t) => {
-    const original = useConnection.getState();
-    const notices = useNotices.getState();
-    let view!: ReactTestRenderer;
-    t.after(() => {
-      act(() => view?.unmount());
-      useConnection.setState(original, true);
-      useNotices.setState(notices, true);
-    });
-
-    const saved: ConnectionSummary = {
-      id: session.connectionId, label: "Current", isActive: true,
-      serverUrl: session.serverUrl, siteContentUrl: session.siteContentUrl,
-      patName: "Current", storageKind: "encrypted", credentialRef: null,
-    };
-    let active = false;
-    let connections = [saved, { ...saved, id: "other", label: "Other", isActive: false }];
-    t.mock.method(tableauConnectionsApi, "listCredentialRetirements", async () => []);
-    t.mock.method(tableauConnectionsApi, "list", async () => connections);
-    t.mock.method(tableauConnectionsApi, "delete", async (id: string) => {
-      if (id === saved.id) active = false;
-      connections = connections.filter((item) => item.id !== id);
-      return { ok: true, credentialDisposition: "database" };
-    });
-    t.mock.method(api, "status", async (options?: { restore?: boolean }) => {
-      if (options?.restore !== false && connections.some((item) => item.isActive)) active = true;
-      return active ? { connected: true, session } : { connected: false };
-    });
-    t.mock.method(api, "disconnect", async () => { active = false; return { ok: true }; });
-    const sources = [{ luid: "one", name: "Sales", projectName: "" }];
-    t.mock.method(api, "datasources", async () => ({ datasources: sources }));
-
-    await useConnection.getState().init();
-    assert.deepEqual(useConnection.getState().datasources, sources);
-    await act(async () => { view = create(<ConnectCard />); });
+    const card = await openConnections(t);
+    await card.startup;
+    assert.deepEqual(useConnection.getState().datasources, card.sources);
     if (disconnect) await act(() => useConnection.getState().disconnect());
-    assert.equal(active, !disconnect);
+    assert.equal(card.active(), !disconnect);
 
-    const button = (label: string) => view.root.find((node) => node.type === "button" && node.children.includes(label));
-    act(() => view.root.findByType("select").props.onChange({ target: { value: target } }));
-    act(() => button("Delete saved connection...").props.onClick());
-    await act(async () => { button("Confirm delete").props.onClick(); });
-
-    assert.deepEqual(view.root.findAllByType("option").map((node) => node.props.value), ["", target === saved.id ? "other" : saved.id]);
-    assert.equal(view.root.findAllByProps({ role: "alert" }).length, 0);
-    assert.equal(active, connected);
+    assert.equal(await card.remove(target), true);
+    assert.deepEqual(card.options(), ["", target === session.connectionId ? "other" : session.connectionId]);
+    assert.equal(card.view.root.findAllByProps({ role: "alert" }).length, 0);
+    assert.equal(card.active(), connected);
     assert.deepEqual(useConnection.getState().session, connected ? session : null);
-    assert.deepEqual(useConnection.getState().datasources, connected ? sources : []);
+    assert.deepEqual(useConnection.getState().datasources, connected ? card.sources : []);
+  });
+}
+
+for (const succeeds of [true, false]) {
+  test(`saved connection deletion waits until startup restore ${succeeds ? "succeeds" : "fails"}`, async (t) => {
+    const pending = deferred<void>();
+    const card = await openConnections(t, pending.promise);
+    assert.deepEqual(card.options(), ["", session.connectionId, "other"]);
+    const removedEarly = await card.remove("other");
+    assert.equal(useConnection.getState().startAction(), false);
+    await act(async () => {
+      if (succeeds) pending.resolve();
+      else pending.reject(new Error("Status unavailable"));
+      await card.startup;
+    });
+
+    assert.equal(card.active(), succeeds);
+    assert.deepEqual(useConnection.getState().session, succeeds ? session : null);
+    assert.deepEqual(useConnection.getState().datasources, succeeds ? card.sources : []);
+    if (!succeeds) assert.deepEqual(card.view.root.findByProps({ role: "alert" }).children, ["Status unavailable"]);
+    assert.equal(removedEarly, false);
+    assert.equal(await card.remove("other"), true);
+    assert.deepEqual(card.options(), ["", session.connectionId]);
+    assert.deepEqual(useConnection.getState().session, succeeds ? session : null);
   });
 }

@@ -182,7 +182,8 @@ export function createConnectionController(
       authenticationExpiry = { before, after: ownerRevision };
     },
     startAction() {
-      if (get().connecting) return false;
+      // A saved profile may still be signing in while the connection list is already available.
+      if (!get().checked || get().connecting) return false;
       set({ connecting: true, error: null });
       return true;
     },
