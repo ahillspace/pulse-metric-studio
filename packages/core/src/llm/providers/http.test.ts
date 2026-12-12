@@ -167,6 +167,67 @@ test('endpoint policy blocks private resolved addresses unless explicitly allowe
   await assert.doesNotReject(() => assertSafeLlmEndpoint('https://gateway.example.test/v1', true, lookup));
 });
 
+test('endpoint lookup failures are typed transport errors and prevent inference', async () => {
+  const failure = new Error('lookup failed for gateway.example.test');
+  let sent = false;
+  const provider = new HttpLlmProvider(profile('openai-chat'), async () => {
+    sent = true;
+    return Response.json({});
+  }, async () => { throw failure; });
+  await assert.rejects(provider.complete({ messages: [] }), (error: unknown) => {
+    assert.ok(error instanceof LlmProviderError);
+    assert.equal(error.code, 'provider_unavailable');
+    assert.equal(error.provider, 'openai-chat');
+    assert.equal(error.model, 'model-1');
+    assert.equal(error.retryable, true);
+    assert.equal(error.cause, failure);
+    assert.doesNotMatch(error.message, /gateway.example.test/);
+    return true;
+  });
+  assert.equal(sent, false);
+});
+
+test('an exhausted HTTP budget never starts inference', async () => {
+  let sent = false;
+  const provider = new HttpLlmProvider(profile('openai-chat'), async () => {
+    sent = true;
+    return Response.json({ choices: [{ message: { content: 'late' } }] });
+  }, allowEndpoint);
+  await assert.rejects(provider.complete({ messages: [], timeoutMs: 0 }), { code: 'provider_timeout' });
+  assert.equal(sent, false);
+});
+
+for (const stop of ['timeout', 'cancel'] as const) {
+  test(`HTTP ${stop} ends a pending endpoint lookup before it can submit inference`, async () => {
+    const controller = new AbortController();
+    const reason = new Error('Cancelled by caller.');
+    let finishLookup!: () => void;
+    const lookup = new Promise<void>(resolve => { finishLookup = resolve; });
+    let sent = false;
+    const provider = new HttpLlmProvider(profile('openai-chat'), async () => {
+      sent = true;
+      return Response.json({ choices: [{ message: { content: 'late' } }] });
+    }, () => {
+      if (stop === 'cancel') controller.abort(reason);
+      return lookup;
+    });
+    let waitedForLookup = false;
+    const fallback = setTimeout(() => { waitedForLookup = true; finishLookup(); }, 1000);
+    try {
+      await assert.rejects(provider.complete({ messages: [], timeoutMs: 30, signal: controller.signal }), (error: unknown) => {
+        if (stop === 'cancel') return error === reason;
+        return error instanceof LlmProviderError && error.code === 'provider_timeout' && error.retryable;
+      });
+      assert.equal(waitedForLookup, false);
+      finishLookup();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(sent, false);
+    } finally {
+      clearTimeout(fallback);
+    }
+  });
+}
+
 test('HTTP providers surface the provider explanation and report truncation', async () => {
   const rejecting = new HttpLlmProvider(profile('anthropic-messages'), async () => Response.json(
     { error: { message: 'Authentication Error, No api key passed in.', type: 'auth_error' } },

@@ -6,7 +6,7 @@ import { assertSafeLlmEndpoint, UnsafeLlmEndpointError } from './network-policy.
 import { guardedFetch } from './guarded-fetch.js';
 import { resolveProfileHeaders, resolveProfileSecret } from './credential.js';
 import { readProviderErrorDetail, withProviderDetail } from './error-detail.js';
-import { readProviderBodyChunk } from './response-body.js';
+import { readProviderBodyChunk, withProviderSignal } from './response-body.js';
 
 type Fetch = typeof fetch;
 type EndpointPolicy = (endpoint: string, allowPrivateNetwork: boolean) => Promise<void>;
@@ -94,27 +94,23 @@ export class HttpLlmProvider {
     const protocol = this.profile.protocol;
     const suffix = protocol === 'openai-chat' ? '/chat/completions' : protocol === 'openai-responses' ? '/responses' : '/messages';
     const url = endpointUrl(this.profile.baseUrl, suffix);
-    try {
-      await this.endpointPolicy(url, this.profile.allowPrivateNetwork ?? false);
-    } catch (error) {
-      if (error instanceof UnsafeLlmEndpointError) {
-        throw new LlmProviderError({ code: 'provider_execution', message: error.message, provider: this.id, model: this.profile.model });
-      }
-      throw error;
-    }
-    opts.signal?.throwIfAborted();
-    const token = await resolveProfileSecret(this.profile, this.id, this.profile.model, { signal: opts.signal });
-    const extraHeaders = await resolveProfileHeaders(this.profile, this.id, this.profile.model);
-    opts.signal?.throwIfAborted();
-    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...extraHeaders };
-    if (this.profile.authMode === 'bearer') headers.Authorization = `Bearer ${token}`;
-    if (this.profile.authMode === 'x-api-key') headers['x-api-key'] = token;
-    if (protocol === 'anthropic-messages') headers['anthropic-version'] = headers['anthropic-version'] || '2023-06-01';
-
+    const timeoutMs = opts.timeoutMs ?? LLM_REQUEST_TIMEOUT_MS;
+    const deadline = Date.now() + timeoutMs;
     let data: any;
     try {
-      const timeout = AbortSignal.timeout(opts.timeoutMs ?? LLM_REQUEST_TIMEOUT_MS);
+      if (timeoutMs <= 0) throw new DOMException('Request deadline expired.', 'TimeoutError');
+      const timeout = AbortSignal.timeout(timeoutMs);
       const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+      await withProviderSignal(signal, () => this.endpointPolicy(url, this.profile.allowPrivateNetwork ?? false));
+      const token = await resolveProfileSecret(this.profile, this.id, this.profile.model, { signal });
+      const extraHeaders = await resolveProfileHeaders(this.profile, this.id, this.profile.model);
+      signal.throwIfAborted();
+      if (Date.now() >= deadline) throw new DOMException('Request deadline expired.', 'TimeoutError');
+      const headers: Record<string, string> = { 'Content-Type': 'application/json', ...extraHeaders };
+      if (this.profile.authMode === 'bearer') headers.Authorization = `Bearer ${token}`;
+      if (this.profile.authMode === 'x-api-key') headers['x-api-key'] = token;
+      if (protocol === 'anthropic-messages') headers['anthropic-version'] = headers['anthropic-version'] || '2023-06-01';
+
       // The default client re-checks every resolved address when it connects.
       const send = this.fetchImpl ?? guardedFetch(this.profile.allowPrivateNetwork ?? false);
       const response = await send(url, {
@@ -135,7 +131,7 @@ export class HttpLlmProvider {
       const timeout = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
       throw new LlmProviderError({
         code: timeout ? 'provider_timeout' : 'provider_unavailable',
-        message: timeout ? `${this.label} did not respond within ${timeoutDescription(opts.timeoutMs ?? LLM_REQUEST_TIMEOUT_MS)}.` : `${this.label} could not be reached.`,
+        message: timeout ? `${this.label} did not respond within ${timeoutDescription(timeoutMs)}.` : `${this.label} could not be reached.`,
         provider: this.id,
         model: this.profile.model,
         retryable: true,

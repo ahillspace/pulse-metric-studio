@@ -1,9 +1,13 @@
-/** Keep the operation signal alive and enforce it even when an adapter stops forwarding aborts. */
-export async function readProviderBodyChunk(
+export function readProviderBodyChunk(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   signal?: AbortSignal,
 ): Promise<ReadableStreamReadResult<Uint8Array>> {
-  if (!signal) return reader.read();
+  return withProviderSignal(signal, () => reader.read());
+}
+
+/** Stop waiting for DNS or a body reader that cannot forward an abort. */
+export async function withProviderSignal<T>(signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
+  if (!signal) return work();
   signal.throwIfAborted();
   let abort!: () => void;
   const cancelled = new Promise<never>((_resolve, reject) => {
@@ -12,7 +16,7 @@ export async function readProviderBodyChunk(
     if (signal.aborted) abort();
   });
   try {
-    return await Promise.race([reader.read(), cancelled]);
+    return await Promise.race([work(), cancelled]);
   } finally {
     signal.removeEventListener('abort', abort);
   }
