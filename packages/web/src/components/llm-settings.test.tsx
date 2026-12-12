@@ -66,3 +66,49 @@ test('changing authentication warns about saved values and stops offering to kee
   assert.equal(writes[0].credentialCommand, undefined);
   assert.equal(writes[0].headers, undefined);
 });
+
+function addOpenAI(root: ReturnType<typeof create>['root']) {
+  act(() => { root.findAllByType('button').find(button => button.children.includes('Add provider'))!.props.onClick(); });
+  act(() => { root.findAllByProps({ className: 'llm-choice' }).find(option => option.findByType('strong').children.includes('OpenAI-compatible API'))!.props.onClick(); });
+  act(() => root.findByProps({ placeholder: 'Provider model ID' }).props.onChange({ target: { value: 'model' } }));
+  return {
+    id: () => root.findByProps({ placeholder: 'company-gateway' }),
+    save: () => root.findAllByType('button').find(button => button.children.includes('Save profile'))!,
+  };
+}
+
+test('Add provider rejects an existing profile ID even with surrounding spaces', async t => {
+  const root = await openSettings(t, () => Response.json({ profiles: [gateway] }));
+  const { id, save } = addOpenAI(root);
+  assert.equal(id().props.value, 'openai-2');
+  assert.equal(save().props.disabled, false);
+  act(() => id().props.onChange({ target: { value: ' openai ' } }));
+  assert.equal(save().props.disabled, true);
+  assert.match(root.findByProps({ role: 'alert' }).children.join(''), /already.*ID/i);
+  act(() => id().props.onChange({ target: { value: 'new-id' } }));
+  assert.equal(save().props.disabled, false);
+});
+
+test('Add provider checks the latest profiles before saving after a failed list', async t => {
+  let available = false;
+  const writes: string[] = [];
+  const root = await openSettings(t, (url, init) => {
+    if (init.method === 'PUT') {
+      writes.push(url);
+      return Response.json({ ...gateway, id: 'unique' });
+    }
+    return available ? Response.json({ profiles: [gateway] }) : Response.json({ message: 'Profiles unavailable.' }, { status: 503 });
+  });
+  const { id, save } = addOpenAI(root);
+  assert.equal(id().props.value, 'openai');
+  await act(async () => { save().props.onClick(); });
+  assert.deepEqual(writes, []);
+  assert.match(root.findByProps({ role: 'status' }).children.join(''), /Profiles unavailable/);
+  available = true;
+  await act(async () => { save().props.onClick(); });
+  assert.deepEqual(writes, []);
+  assert.match(root.findByProps({ role: 'status' }).children.join(''), /already.*ID/i);
+  act(() => id().props.onChange({ target: { value: ' unique ' } }));
+  await act(async () => { save().props.onClick(); });
+  assert.deepEqual(writes, ['/api/llm/profiles/unique']);
+});

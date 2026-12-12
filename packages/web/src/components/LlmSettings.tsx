@@ -42,6 +42,8 @@ interface ProfileForm {
   secret: string; hasSecret: boolean; clearSecret: boolean; headersText: string; headersDirty: boolean; clearHeaders: boolean; region: string; awsProfile: string; command: string; credentialCommand: string; hasCredentialCommand: boolean; credentialCommandHint: string | null; clearCredentialCommand: boolean; allowPrivateNetwork: boolean; source: 'environment' | 'saved' | 'new';
 }
 
+const duplicateIdMessage = 'A provider already uses this ID. Choose a different profile ID in Advanced settings.';
+
 const emptyForm: ProfileForm = { id: '', label: '', protocol: 'opencode', baseUrl: '', model: '', authMode: 'none', secret: '', hasSecret: false, clearSecret: false, headersText: '{}', headersDirty: false, clearHeaders: false, region: '', awsProfile: '', command: 'opencode', credentialCommand: '', hasCredentialCommand: false, credentialCommandHint: null, clearCredentialCommand: false, allowPrivateNetwork: false, source: 'new' };
 
 function formFromProfile(profile: LlmProfilePublic): ProfileForm {
@@ -176,13 +178,20 @@ export function LlmBadge() {
     setChoosing(false); setEditingExisting(false); setFormDirty(true); setFeedback(null);
   };
 
+  const idInUse = !editingExisting && profiles.some(profile => profile.id === form.id.trim());
   const save = async () => {
     setBusy(true); setFeedback(null);
     try {
       const headers = JSON.parse(straightenQuotes(form.headersText || '{}'));
       if (!headers || Array.isArray(headers) || typeof headers !== 'object') throw new Error('Custom headers must be a JSON object.');
       if (form.headersDirty && Object.values(headers).some((value) => value === '[configured]')) throw new Error('Replace every [configured] header placeholder with its value before saving header changes.');
-      const saved = await llmApi.save(form.id, { label: form.label, protocol: form.protocol, baseUrl: form.baseUrl, model: form.model, authMode: form.authMode, secret: form.secret || undefined, clearSecret: form.clearSecret, ...(form.headersDirty ? { headers } : {}), clearHeaders: form.clearHeaders, region: form.region, awsProfile: form.awsProfile, command: form.command, ...credentialCommandWrite(form), allowPrivateNetwork: form.allowPrivateNetwork, chatCompatibility: form.protocol === 'openai-chat' ? form.chatCompatibility ?? 'auto' : 'auto' });
+      const id = form.id.trim();
+      if (!editingExisting) {
+        // PUT also updates existing profiles. Never assume an empty or stale list proves this ID is free.
+        const current = await llmApi.profiles();
+        if (current.profiles.some(profile => profile.id === id)) throw new Error(duplicateIdMessage);
+      }
+      const saved = await llmApi.save(id, { label: form.label, protocol: form.protocol, baseUrl: form.baseUrl, model: form.model, authMode: form.authMode, secret: form.secret || undefined, clearSecret: form.clearSecret, ...(form.headersDirty ? { headers } : {}), clearHeaders: form.clearHeaders, region: form.region, awsProfile: form.awsProfile, command: form.command, ...credentialCommandWrite(form), allowPrivateNetwork: form.allowPrivateNetwork, chatCompatibility: form.protocol === 'openai-chat' ? form.chatCompatibility ?? 'auto' : 'auto' });
       setForm(formFromProfile(saved)); setSetupStatus(null); setFormDirty(false); setEditingExisting(true); setFeedback({ tone: 'success', message: 'Provider profile saved securely.' }); await load();
     } catch (error) { setFeedback({ tone: 'error', message: error instanceof Error ? error.message : String(error) }); }
     finally { setBusy(false); }
@@ -237,10 +246,10 @@ export function LlmBadge() {
           <p className="section-hint">Configure a local CLI account or an API provider, test its connection, then select it for Pulse Metric Studio.</p>
           <div className="llm-settings-layout">
             <fieldset className="llm-profile-list" aria-label="Saved providers" disabled={busy}>
-              {profiles.map(profile => { const provider = status?.providers[profile.id]; return <button key={profile.id} className={`llm-profile-card ${!choosing && form.id === profile.id ? 'active' : ''}`} type="button" onClick={() => edit(profile)}><strong>{profile.label}</strong><span>{providerAccess(profile.protocol, profile.authMode)}{status?.active === profile.id ? ' · In use' : ''}</span><span className={`llm-health ${provider?.healthy ? 'healthy' : provider?.healthy === false ? 'unhealthy' : ''}`}>{provider?.healthy ? 'Connected' : provider?.reason || 'Not tested'}</span></button>; })}
+              {profiles.map(profile => { const provider = status?.providers[profile.id]; return <button key={profile.id} className={`llm-profile-card ${editingExisting && form.id === profile.id ? 'active' : ''}`} type="button" onClick={() => edit(profile)}><strong>{profile.label}</strong><span>{providerAccess(profile.protocol, profile.authMode)}{status?.active === profile.id ? ' · In use' : ''}</span><span className={`llm-health ${provider?.healthy ? 'healthy' : provider?.healthy === false ? 'unhealthy' : ''}`}>{provider?.healthy ? 'Connected' : provider?.reason || 'Not tested'}</span></button>; })}
               <button className="btn" type="button" onClick={() => edit()}>Add provider</button>
             </fieldset>
-            {choosing ? <ProviderSetupChoices onChoose={choose} /> : <ProfileEditor key={editingExisting ? form.id : 'new'} form={form} setForm={(next) => { editorInitialized.current = true; setForm(next); setFormDirty(true); setSetupStatus(null); }} dirty={formDirty} existing={editingExisting} busy={busy} status={form.id ? status?.providers[form.id] : undefined} setupStatus={setupStatus?.protocol === form.protocol && setupStatus.command === form.command ? setupStatus.result : undefined} onCheck={checkSetup} onSave={save} onTest={testProfile} onSelect={() => void selectProvider(form.id)} onDelete={() => void deleteProfile()} />}
+            {choosing ? <ProviderSetupChoices onChoose={choose} /> : <ProfileEditor key={editingExisting ? form.id : 'new'} form={form} setForm={(next) => { editorInitialized.current = true; setForm(next); setFormDirty(true); setSetupStatus(null); }} dirty={formDirty} existing={editingExisting} idInUse={idInUse} busy={busy} status={editingExisting ? status?.providers[form.id] : undefined} setupStatus={setupStatus?.protocol === form.protocol && setupStatus.command === form.command ? setupStatus.result : undefined} onCheck={checkSetup} onSave={save} onTest={testProfile} onSelect={() => void selectProvider(form.id)} onDelete={() => void deleteProfile()} />}
           </div>
           {feedback && <div className={`llm-feedback ${feedback.tone}`} role="status">{feedback.message}</div>}
         </WorkbenchModal>
@@ -254,6 +263,7 @@ export function ProfileEditor({
   setForm,
   dirty,
   existing,
+  idInUse,
   busy,
   status,
   setupStatus,
@@ -267,6 +277,7 @@ export function ProfileEditor({
   setForm: (form: ProfileForm) => void;
   dirty: boolean;
   existing: boolean;
+  idInUse?: boolean;
   busy: boolean;
   status?: LlmProviderStatus;
   setupStatus?: SetupStatus;
@@ -295,7 +306,7 @@ export function ProfileEditor({
   const showHeaders = http || (bedrock && form.authMode === 'bearer');
   const selectedModelIsCurrent = isCurrentModel(modelCatalog?.models ?? [], form.model);
   const canSave = Boolean(
-    /^[a-z0-9][a-z0-9._-]*$/i.test(form.id.trim())
+    !idInUse && /^[a-z0-9][a-z0-9._-]*$/i.test(form.id.trim())
     && form.label.trim()
     && (catalogSelection ? selectedModelIsCurrent && !modelsLoading && !modelsError : form.model.trim())
     && (!http || form.baseUrl.trim()),
@@ -399,7 +410,7 @@ export function ProfileEditor({
         </>}
         {bedrock && <><label>AWS region<input value={form.region} onChange={(event) => set('region', event.target.value)} placeholder="us-east-1" /></label><label>AWS profile<input value={form.awsProfile} onChange={(event) => set('awsProfile', event.target.value)} placeholder="Optional profile" /></label></>}
         <details className="full llm-advanced"><summary>Advanced settings</summary><div className="llm-form-grid">
-          <label>Profile ID<input value={form.id} disabled={existing} onChange={(event) => set('id', event.target.value)} placeholder="company-gateway" pattern="[A-Za-z0-9][A-Za-z0-9._-]*" /></label>
+          <label>Profile ID<input aria-invalid={idInUse} value={form.id} disabled={existing} onChange={(event) => set('id', event.target.value)} placeholder="company-gateway" pattern="[A-Za-z0-9][A-Za-z0-9._-]*" /></label>
           <label>Protocol<select value={form.protocol} onChange={(event) => setForm(changeProfileProtocol(form, event.target.value as LlmProtocol, existing))}><option value="codex-cli">Codex CLI account</option><option value="claude-code">Claude Code account</option><option value="opencode">OpenCode CLI</option><option value="openai-chat">OpenAI Chat Completions</option><option value="openai-responses">OpenAI Responses</option><option value="anthropic-messages">Anthropic Messages</option><option value="bedrock-converse">Amazon Bedrock Converse</option></select></label>
           {(http || bedrock) && <>
             {form.protocol === 'openai-chat' && <label className="full">Chat Completions compatibility<select value={form.chatCompatibility ?? 'auto'} onChange={(event) => set('chatCompatibility', event.target.value as LlmChatCompatibility)}><option value="auto">Automatic</option><option value="modern">Modern (max_completion_tokens)</option><option value="legacy">Legacy (max_tokens)</option></select><span className="section-hint">Automatic uses modern token limits for OpenAI and legacy limits for other endpoints. Choose the mode required by your gateway if it differs.</span></label>}
@@ -412,6 +423,7 @@ export function ProfileEditor({
         {existing && authUsesSecret && form.hasSecret && <label className="full llm-clear-secret"><input type="checkbox" checked={form.clearSecret} onChange={(event) => setForm({ ...form, clearSecret: event.target.checked, secret: event.target.checked ? '' : form.secret })} /> Clear the saved secret</label>}
         </div></details>
       </div>
+      {idInUse && <p className="section-hint warn" role="alert">{duplicateIdMessage}</p>}
       {losesSavedValues && <p className="section-hint warn" role="alert">Saving with different authentication removes any saved key, credential command and custom headers. Enter any replacements before saving.</p>}
       <p className="section-hint llm-test-usage">Test connection sends a model request and consumes provider usage. Usage limits and charges follow your provider account settings.</p>
       <div className="llm-editor-actions">
