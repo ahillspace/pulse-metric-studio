@@ -11,7 +11,7 @@ function profile(baseUrl: string, id = 'fixture-http'): StoredLlmProfile {
     credentialCommand: null, credentialCommandHint: null, allowPrivateNetwork: true, source: 'saved' };
 }
 
-async function fixture(t: TestContext, handle: (res: http.ServerResponse) => void) {
+async function fixture(t: TestContext, handle: (res: http.ServerResponse) => void, send: typeof fetch = fetch) {
   let requests = 0;
   let received!: () => void;
   let failed!: (error: unknown) => void;
@@ -23,7 +23,7 @@ async function fixture(t: TestContext, handle: (res: http.ServerResponse) => voi
   t.after(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
   const configured = profile(`http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`);
   const provider = new HttpLlmProvider(configured, async (url, init) => {
-    try { const response = await fetch(url, init); received(); return response; }
+    try { const response = await send(url, init); received(); return response; }
     catch (error) { failed(error); throw error; }
   }, async () => {});
   return { provider, headersReceived, requests: () => requests };
@@ -36,7 +36,20 @@ function partial(res: http.ServerResponse) {
 }
 
 test('fixture readiness rejects when a request times out before response headers', { timeout: 3000 }, async (t) => {
-  const f = await fixture(t, () => {});
+  // Loopback dispatch can take longer than the deadline. Forward the provider's
+  // abort to fetch only once the server is waiting to send headers.
+  const transport = new AbortController();
+  let deadline!: AbortSignal;
+  const f = await fixture(t, () => {
+    const forward = () => transport.abort(deadline.reason);
+    if (deadline.aborted) forward();
+    else deadline.addEventListener('abort', forward, { once: true });
+  }, (url, init) => {
+    assert.ok(init?.signal);
+    deadline = init.signal;
+    deadline.throwIfAborted();
+    return fetch(url, { ...init, signal: transport.signal });
+  });
   const operation = f.provider.complete({ messages: [], timeoutMs: 100 });
   const [ready, completed] = await Promise.allSettled([f.headersReceived, operation]);
   assert.equal(f.requests(), 1);
@@ -47,6 +60,7 @@ test('fixture readiness rejects when a request times out before response headers
   assert.equal(completed.reason.code, 'provider_timeout');
   assert.equal(completed.reason.cause, ready.reason, 'readiness reports the actual fetch failure');
   assert.equal(ready.reason.name, 'TimeoutError');
+  assert.equal(ready.reason, deadline.reason);
 });
 
 // An in-memory body leaves only the provider's unreferenced deadline timer pending.
