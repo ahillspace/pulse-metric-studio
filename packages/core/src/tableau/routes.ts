@@ -1,5 +1,6 @@
 import '@fastify/sensible';
 import { z } from 'zod';
+import { withCredentialMutationLock } from './credential-mutation-lock.js';
 import { credentialOperationFingerprint } from '../db/crypto.js';
 import type { FastifyInstance } from 'fastify';
 import {
@@ -76,15 +77,6 @@ const latestStatusChecks = new WeakMap<TableauSession, {
   check: TableauUserAccessCheck;
   result: Promise<TableauStatusResult>;
 }>();
-
-let credentialMutationLock: Promise<void> = Promise.resolve();
-async function withCredentialMutationLock<T>(work: () => Promise<T>): Promise<T> {
-  const previous = credentialMutationLock;
-  let release!: () => void;
-  credentialMutationLock = new Promise<void>(resolve => { release = resolve; });
-  await previous;
-  try { return await work(); } finally { release(); }
-}
 
 async function verifyCredentialForCommit(credential: { storageKind: CredentialStorageKind; credentialRef?: string; patSecret: string }, broker: CredentialBrokerClient): Promise<void> {
   if (credential.storageKind === 'os' && (!credential.credentialRef || await broker.resolve(credential.credentialRef) !== credential.patSecret)) {

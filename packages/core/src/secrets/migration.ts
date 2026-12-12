@@ -12,6 +12,7 @@ import {
   type LlmSecretSource,
   type StoredLlmProfile,
 } from '../llm/profiles.js';
+import { withCredentialMutationLock } from '../tableau/credential-mutation-lock.js';
 import { CredentialBrokerError, type CredentialBrokerVaultClient } from '../tableau/credential-broker.js';
 
 const MIGRATION_KEY = 'credentials:001';
@@ -142,10 +143,12 @@ async function recreatePats(db: Db, broker: CredentialBrokerVaultClient): Promis
     // Too long for an entry the system tool can write; the existing entry keeps working.
     if (Buffer.byteLength(secret, 'utf8') > SAVED_SECRET_MAX_BYTES) continue;
     const ref = await broker.store('tableau-pat', secret);
-    // The connection may have been saved again with a new PAT while this ran.
-    const moved = db.prepare('UPDATE connections SET credential_ref = ? WHERE id = ? AND credential_ref = ?').run(ref, row.id, row.credential_ref).changes > 0;
-    if (!moved) await broker.delete(ref);
-    else if (!inUse.get(row.credential_ref)) await broker.delete(row.credential_ref);
+    await withCredentialMutationLock(async () => {
+      // The connection may have been saved again with a new PAT while this ran.
+      const moved = db.prepare('UPDATE connections SET credential_ref = ? WHERE id = ? AND credential_ref = ?').run(ref, row.id, row.credential_ref).changes > 0;
+      const obsoleteRef = moved ? row.credential_ref : ref;
+      if (!inUse.get(obsoleteRef)) await broker.delete(obsoleteRef);
+    });
   }
 }
 

@@ -45,7 +45,7 @@ Credential replacement, its operation outcome, and its pending retirement record
 Active session invalidation follows that commit.
 Pending tickets survive restart and remain available for cleanup retries.
 Removed records preserve retry idempotency.
-A backend critical section checks all saved references before deleting a retired OS credential.
+Retirement and legacy migration use the same backend critical section to check saved references and delete unused OS credentials.
 New reference adoption revalidates the OS credential under that same critical section before committing.
 Failed cleanup retains the committed connection and the pending record.
 These records use the existing settings schema and require no SQL migration.

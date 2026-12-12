@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import Fastify from 'fastify';
+import sensible from '@fastify/sensible';
 import type { CredentialBrokerVaultClient, StoredCredentialKind } from '../tableau/credential-broker.js';
 import type { SecretVault } from './vault.js';
 
@@ -14,6 +16,8 @@ process.env.PULSE_METRIC_STUDIO_DATA_DIR = temporaryDataDir;
 const { closeDb, getDb } = await import('../db/index.js');
 const { decryptSecret, encryptSecret } = await import('../db/crypto.js');
 const { CredentialBrokerError } = await import('../tableau/credential-broker.js');
+const { registerTableauRoutes } = await import('../tableau/routes.js');
+const { clearSession } = await import('../tableau/session.js');
 const { DbLlmProfileStore } = await import('../llm/profiles.js');
 const { migrateSavedSecrets } = await import('./migration.js');
 
@@ -217,6 +221,48 @@ test('every connection sharing a legacy PAT remains usable after migration', asy
   for (const id of ['first', 'second']) {
     assert.equal(await broker.resolve(connection(id).credential_ref!), 'legacy-pat-secret');
   }
+});
+
+test('a connection cannot adopt a legacy PAT while migration is deleting it', async () => {
+  const { profiles } = reset();
+  const broker = new FakeBroker();
+  broker.entries.set('cred_old', 'legacy-pat-secret');
+  addConnection('native', 'os', 'cred_old');
+  let deleting!: () => void;
+  const deleteStarted = new Promise<void>(resolve => { deleting = resolve; });
+  let release!: () => void;
+  const holdDelete = new Promise<void>(resolve => { release = resolve; });
+  broker.delete = async ref => {
+    deleting();
+    await holdDelete;
+    return broker.entries.delete(ref);
+  };
+
+  const app = Fastify();
+  await app.register(sensible);
+  registerTableauRoutes(app, {
+    credentialBroker: broker,
+    discoverRestApiVersion: async () => '3.27',
+    patSignin: async () => ({ token: 'token', userId: 'user', siteId: 'site' }),
+    fetchImpl: async () => {
+      // Let the sign-in reach its commit step before the broker completes deletion.
+      setImmediate(release);
+      return Response.json({ user: { id: 'user' } });
+    },
+  });
+  const migrating = migrateSavedSecrets({ broker, profiles });
+  try {
+    await deleteStarted;
+    const operationId = crypto.randomUUID();
+    const saved = await app.inject({ method: 'POST', url: '/api/tableau/connect', payload: {
+      operationId, serverUrl: 'https://tableau.example.test', siteContentUrl: '', patName: 'pat', storageKind: 'os', credentialRef: 'cred_old',
+    } });
+    await migrating;
+    assert.equal(connection(operationId), undefined);
+    assert.notEqual(saved.statusCode, 200);
+    assert.equal(broker.entries.has('cred_old'), false);
+    assert.equal(await broker.resolve(connection('native').credential_ref!), 'legacy-pat-secret');
+  } finally { release(); clearSession(); await app.close(); }
 });
 
 test('a PAT saved again while the migration runs keeps its new entry', async () => {
