@@ -1,6 +1,7 @@
 import { useRegistry } from "../registry/controller";
 import { create } from "zustand";
 import {
+  PULSE_TEXT_LIMITS,
   PulseWorkspaceDocumentV1Schema,
   defaultPulseMetric,
   reconcilePulseMetric,
@@ -122,6 +123,11 @@ export function activeEditor(
   state: Pick<AuthorState, "activeId" | "entries">,
 ): DraftEditor | null {
   return state.activeId ? (state.entries[state.activeId] ?? null) : null;
+}
+export function proposalSizeError(message: string): string | null {
+  return message.length > PULSE_TEXT_LIMITS.conversation
+    ? `Shorten your message to ${PULSE_TEXT_LIMITS.conversation.toLocaleString()} characters or fewer.`
+    : null;
 }
 export function proposalIsStale(entry: DraftEditor): boolean {
   // Proposals merge against current values; unrelated edits do not invalidate them.
@@ -599,10 +605,16 @@ export function createAuthorController(
           set({ error: errorMessage(error) });
         }
       },
-      async requestProposal(message) {
+      async requestProposal(input) {
         const entry = activeEditor(get());
-        if (!entry || get().closeStatus !== "open" || entry.proposalBusy || !message.trim()) return;
+        const message = input.trim();
+        if (!entry || get().closeStatus !== "open" || entry.proposalBusy || !message) return;
         const id = entry.record.id;
+        const sizeError = proposalSizeError(message);
+        if (sizeError) {
+          update(id, { proposalError: sizeError });
+          return;
+        }
         const request = (proposalRequests.get(id) ?? 0) + 1;
         proposalRequests.set(id, request);
         update(id, {
@@ -620,7 +632,7 @@ export function createAuthorController(
           update(id, {
             proposalBase: document,
             proposalEpoch: snapshot.configurationEpoch,
-            composer: snapshot.composer.trim() === message.trim() ? "" : snapshot.composer,
+            composer: snapshot.composer.trim() === message ? "" : snapshot.composer,
             document: {
               ...document,
               chat: [

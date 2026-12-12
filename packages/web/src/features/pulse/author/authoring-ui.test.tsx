@@ -4,9 +4,11 @@ import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { PULSE_TEXT_LIMITS } from "@pulse-metric-studio/shared";
 import { catalog, draft, receipt, session } from "../testing/fixtures";
 import { pulseApi, PulseApiError } from "../api/client";
 import { PublishSection } from "../components/PublishSection";
+import { ChatPanel } from "../components/ChatPanel";
 import { useConnection } from "../connections/controller";
 import { MetricTable } from "./MetricTable";
 import { ProposalReview } from "./ProposalReview";
@@ -81,6 +83,42 @@ test("checking an unconfirmed result reads the receipt and only an explicit retr
   assert.deepEqual(writes, [writes[0], writes[0]]);
   assert.equal(local.getState().entries.a.publishCommandId, writes[0], "the original request is still running");
   await click("Close dialog");
+});
+
+test("oversized assistant text stays editable and blocks both Send and form submission", async (t) => {
+  const originalAuthor = useAuthor.getState();
+  const originalConnection = useConnection.getState();
+  const local = createAuthorController({ ...pulseApi, readDraft: async () => draft() },
+    async () => ({ catalog: catalog() }), () => session);
+  let view: ReactTestRenderer | undefined;
+  t.after(() => {
+    act(() => view?.unmount());
+    useAuthor.setState(originalAuthor, true);
+    useConnection.setState(originalConnection, true);
+    local.getState().dispose();
+  });
+  await local.getState().openDraft("a");
+  const requests: string[] = [];
+  useAuthor.setState({ activeId: "a", entries: local.getState().entries,
+    requestProposal: async (message) => { requests.push(message); } });
+  useConnection.setState({ session });
+  act(() => { view = create(<ChatPanel />); });
+  const composer = () => view!.root.findByProps({ "aria-label": "Message metric assistant" });
+  const send = () => view!.root.findByProps({ type: "submit" });
+  const submit = () => view!.root.findByType("form").props.onSubmit({ preventDefault() {} });
+  const text = "x".repeat(PULSE_TEXT_LIMITS.conversation + 1);
+  act(() => composer().props.onChange({ target: { value: text } }));
+  assert.equal(send().props.disabled, true);
+  assert.equal(composer().props.value, text);
+  assert.equal(composer().props["aria-invalid"], true);
+  assert.equal(view!.root.findByProps({ role: "alert" }).props.id, composer().props["aria-describedby"]);
+  submit();
+  assert.equal(requests.length, 0);
+  act(() => composer().props.onChange({ target: { value: "  Shorter request  " } }));
+  assert.equal(send().props.disabled, false);
+  assert.equal(view!.root.findAllByProps({ role: "alert" }).length, 0);
+  submit();
+  assert.deepEqual(requests, ["Shorter request"]);
 });
 
 test("slicer selection keeps font weight stable despite later legacy active styles", () => {

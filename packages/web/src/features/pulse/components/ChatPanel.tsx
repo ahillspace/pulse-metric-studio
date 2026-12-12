@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { activeEditor, contextMatches, useAuthor } from "../author/controller";
+import { useEffect, useId, useRef, useState } from "react";
+import { activeEditor, contextMatches, proposalSizeError, useAuthor } from "../author/controller";
 import { ProposalReview } from "../author/ProposalReview";
 import { useConnection } from "../connections/controller";
 
@@ -36,9 +36,13 @@ export function ChatPanel({ collapsed = false }: { collapsed?: boolean }) {
   const entry = useAuthor(activeEditor);
   const session = useConnection((state) => state.session);
   const transcript = useRef<HTMLDivElement>(null);
+  const sizeErrorId = useId();
+  const message = entry?.composer.trim() ?? "";
+  const sizeError = proposalSizeError(message);
   const available = Boolean(
     entry && contextMatches(entry.record.context, session),
   );
+  const canSend = available && !entry?.proposalBusy && Boolean(message) && !sizeError;
   useEffect(() => {
     const node = transcript.current;
     if (node) node.scrollTop = node.scrollHeight;
@@ -118,12 +122,13 @@ export function ChatPanel({ collapsed = false }: { collapsed?: boolean }) {
           className="chat-compose"
           onSubmit={(event) => {
             event.preventDefault();
-            if (entry?.composer.trim())
-              void useAuthor.getState().requestProposal(entry.composer.trim());
+            if (canSend) void useAuthor.getState().requestProposal(message);
           }}
         >
           <textarea
             aria-label="Message metric assistant"
+            aria-invalid={sizeError ? true : undefined}
+            aria-describedby={sizeError ? sizeErrorId : undefined}
             rows={3}
             placeholder="Describe a change to review..."
             value={entry?.composer ?? ""}
@@ -142,12 +147,15 @@ export function ChatPanel({ collapsed = false }: { collapsed?: boolean }) {
               }
             }}
           />
+          {sizeError && (
+            <small className="warning-banner" role="alert" id={sizeErrorId}>
+              {sizeError}
+            </small>
+          )}
           <button
             className="btn primary"
             type="submit"
-            disabled={
-              !available || entry?.proposalBusy || !entry?.composer.trim()
-            }
+            disabled={!canSend}
           >
             Send
           </button>

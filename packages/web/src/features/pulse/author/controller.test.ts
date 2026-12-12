@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   applyPulseProposal,
   OpsSchema,
+  PULSE_TEXT_LIMITS,
   type PulseAuthorProposal,
   type PulseDraftRecord,
   type PulsePublishPlan,
@@ -515,6 +516,43 @@ test("clear while a proposal is pending cannot restore removed metrics", async (
   await proposing;
   await store.getState().acceptProposal();
   assert.deepEqual(activeEditor(store.getState())?.document.metrics, {});
+});
+
+test("oversized assistant input preserves the conversation, pending proposal and editable draft", async (t) => {
+  const { store, records, transport } = fixture();
+  t.after(() => store.getState().dispose());
+  await store.getState().openDraft("a");
+  await store.getState().requestProposal("Suggest an audience");
+  const before = activeEditor(store.getState())!;
+  const propose = t.mock.method(transport, "propose");
+  const save = t.mock.method(transport, "saveDraft");
+  const message = "x".repeat(PULSE_TEXT_LIMITS.conversation + 1);
+  store.getState().setComposer(message);
+  await store.getState().requestProposal(message);
+  const entry = activeEditor(store.getState())!;
+  assert.equal(propose.mock.callCount(), 0);
+  assert.equal(save.mock.callCount(), 0);
+  assert.equal(entry.composer, message);
+  assert.match(entry.proposalError ?? "", /shorten/i);
+  assert.equal(entry.proposal, before.proposal);
+  assert.equal(entry.document, before.document);
+  assert.equal(entry.sequence, before.sequence);
+  store.getState().setAudience("Still editable");
+  await store.getState().flush();
+  assert.equal(records.get("a")?.document.digestAudience, "Still editable");
+});
+
+test("an assistant message at the trimmed size limit is saved and sent", async (t) => {
+  const { store, records, transport } = fixture();
+  t.after(() => store.getState().dispose());
+  await store.getState().openDraft("a");
+  const propose = t.mock.method(transport, "propose");
+  const message = "x".repeat(PULSE_TEXT_LIMITS.conversation);
+  store.getState().setComposer(` ${message} `);
+  await store.getState().requestProposal(` ${message} `);
+  assert.equal(propose.mock.callCount(), 1);
+  assert.equal(activeEditor(store.getState())?.composer, "");
+  assert.equal(records.get("a")?.document.chat[0].content.length, message.length);
 });
 
 test('a sent message clears the composer before the assistant responds', async (t) => {
