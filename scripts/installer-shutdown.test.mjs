@@ -153,7 +153,10 @@ function runInstaller(platform, action, close, update = false, custom = false, u
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-installer-shutdown-'));
   try {
     const mac = platform === 'macOS';
-    const app = mac ? path.join(temporary, 'apps', 'Pulse Metric Studio.app') : custom ? path.join(temporary, 'custom', 'Pulse Metric Studio') : path.join(temporary, 'local', 'Pulse Metric Studio');
+    // The shell harness always targets ./apps, even when the app lives in ~/Applications.
+    const app = mac
+      ? path.join(temporary, custom ? 'Applications' : 'apps', 'Pulse Metric Studio.app')
+      : custom ? path.join(temporary, 'custom', 'Pulse Metric Studio') : path.join(temporary, 'local', 'Pulse Metric Studio');
     const data = mac ? path.join(temporary, 'Library', 'Application Support', 'com.ahillspace.pulsemetricstudio') : path.join(temporary, 'roaming', 'com.ahillspace.pulsemetricstudio');
     fs.mkdirSync(app, { recursive: true });
     fs.mkdirSync(data, { recursive: true });
@@ -277,6 +280,16 @@ test('Windows custom installation can uninstall and update from its actual direc
   assert.equal(update.status, 0, update.output);
   assert.equal(update.version, 'new');
   assert.ok(update.events.includes('launch-custom'));
+});
+
+test('macOS uninstall leaves a different installation running with its update channel', { skip: !shell }, () => {
+  const result = runInstaller('macOS', 'uninstall', 'success', false, true);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /not installed at/);
+  assert.equal(result.channel, true);
+  assert.equal(result.version, 'old');
+  assert.equal(result.events.includes('close'), false);
+  assert.equal(result.durable, 'preserve');
 });
 
 for (const platform of ['macOS', 'Windows']) {

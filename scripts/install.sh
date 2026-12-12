@@ -130,14 +130,14 @@ main() {
     }
 
     if [ "$action" = 'uninstall' ]; then
-        quit_running_app
         if [ -d "$app_path" ]; then
+            quit_running_app
             rm -rf "$app_path"
+            rm -f "${data_dir}/update-channel"
             info "Removed ${app_path}."
         else
             info "Pulse Metric Studio is not installed at ${app_path}."
         fi
-        rm -f "${data_dir}/update-channel"
         info "Your data is kept in ~/Library/Application Support/${bundle_id}, and saved Tableau tokens stay in your Keychain."
         exit 0
     fi
