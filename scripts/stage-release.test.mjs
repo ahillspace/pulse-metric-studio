@@ -47,6 +47,36 @@ function installer(build, directory, name, source = {}, extra = {}) {
   return filename;
 }
 
+for (const [problem, name] of [
+  ['missing path', 'Pulse-Metric-Studio_0.1.4_aarch64.dmg'],
+  ['directory', 'Pulse-Metric-Studio_0.1.4_aarch64.dmg'],
+  ['wrong version', 'Pulse-Metric-Studio_0.1.3_aarch64.dmg'],
+  ['unsupported extension', 'Pulse-Metric-Studio_0.1.4_aarch64.zip'],
+]) {
+  test(`release staging rejects invalid explicit installers despite successful discovery (${problem})`, (t) => {
+    const build = fixture(t);
+    installer(build, 'source/native-artifacts/nsis', 'Pulse-Metric-Studio_0.1.4_x64-setup.exe');
+    const input = path.join(build.directory, name);
+    if (problem === 'directory') fs.mkdirSync(input);
+    else if (problem !== 'missing path') write(input, 'invalid installer');
+    const result = build.run('--repo', 'example/release', build.output, input);
+    assert.equal(result.status, 1, result.stdout);
+    assert.ok(result.stderr.includes(name), result.stderr);
+    assert.equal(fs.existsSync(build.output), false);
+  });
+}
+
+test('release discovery still ignores stale versions and directories', (t) => {
+  const build = fixture(t);
+  const windows = installer(build, 'source/native-artifacts/nsis', 'Pulse-Metric-Studio_0.1.4_x64-setup.exe');
+  write(path.join(build.source, 'native-artifacts/dmg/Pulse-Metric-Studio_0.1.3_aarch64.dmg'), 'old installer');
+  fs.mkdirSync(path.join(build.source, 'native-artifacts/dmg/Pulse-Metric-Studio_0.1.4_aarch64.dmg'));
+  const result = build.run('--repo', 'example/release', build.output);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(fs.existsSync(path.join(build.output, path.basename(windows))));
+  assert.equal(fs.readFileSync(path.join(build.output, 'checksums.txt'), 'utf8').trim().split('\n').length, 1);
+});
+
 test('release staging accepts matching cross-platform sources, sanitizes evidence, and preserves repo overrides', (t) => {
   const build = fixture(t);
   const windows = installer(build, 'windows', 'Pulse Metric Studio_0.1.4_x64-setup.exe', {}, { stage: 'private-stage-marker', executable: 'private-executable-marker', remote: 'private-remote-marker' });

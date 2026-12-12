@@ -37,12 +37,19 @@ export function stageRelease(repository, args) {
   if (fs.existsSync(output) && (fs.lstatSync(output).isSymbolicLink() || !fs.statSync(output).isDirectory() || fs.readdirSync(output).length)) throw new Error('Release output must be an empty directory or a new path.');
   const version = JSON.parse(fs.readFileSync(path.join(repository, 'package.json'), 'utf8')).version;
   if (!/^\d+\.\d+\.\d+$/.test(version ?? '')) throw new Error('Release staging requires a numeric three-part version.');
-  const inputs = [...discover(path.join(repository, 'native-artifacts/dmg'), '.dmg'), ...discover(path.join(repository, 'native-artifacts/nsis'), '-setup.exe'), ...args.slice(1)];
+  const explicit = new Set(args.slice(1));
+  const inputs = [...discover(path.join(repository, 'native-artifacts/dmg'), '.dmg'), ...discover(path.join(repository, 'native-artifacts/nsis'), '-setup.exe'), ...explicit];
   const artifacts = new Map();
   for (const input of inputs) {
-    if (!fs.existsSync(input) || !fs.statSync(input).isFile()) continue;
+    if (!fs.existsSync(input) || !fs.statSync(input).isFile()) {
+      if (explicit.has(input)) throw new Error(`Explicit installer "${input}" must be an existing file.`);
+      continue;
+    }
     const name = path.basename(input).replaceAll(' ', '-');
-    if (!name.startsWith(`Pulse-Metric-Studio_${version}_`) || !/\.(dmg|exe|msi|pkg)$/i.test(name)) continue;
+    if (!name.startsWith(`Pulse-Metric-Studio_${version}_`) || !/\.(dmg|exe|msi|pkg)$/i.test(name)) {
+      if (explicit.has(input)) throw new Error(`Explicit installer "${input}" must match Pulse Metric Studio ${version} and end in .dmg, .exe, .msi or .pkg.`);
+      continue;
+    }
     const hash = sha256File(input);
     const previous = artifacts.get(name);
     if (previous && previous.sha256 !== hash) throw new Error(`Conflicting installer bytes for ${name}; no release files were promoted.`);
