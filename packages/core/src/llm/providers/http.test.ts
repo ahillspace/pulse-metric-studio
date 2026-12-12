@@ -93,6 +93,33 @@ test('Responses and Anthropic Messages profiles use protocol-specific request an
   assert.deepEqual(seen, ['https://gateway.example.test/v1/responses', 'https://gateway.example.test/v1/messages']);
 });
 
+for (const [protocol, body] of [
+  ['openai-responses', { output: {} }],
+  ['openai-responses', { output: [{ content: { text: 'invalid' } }] }],
+  ['anthropic-messages', { content: {} }],
+  ['anthropic-messages', { content: [{ text: 'partial' }, { text: {} }] }],
+  ['openai-chat', { choices: [{ message: { content: {} } }] }],
+] as const) {
+  test(`${protocol} rejects a malformed success envelope ${JSON.stringify(body)} as a provider error`, async () => {
+    const provider = new HttpLlmProvider(profile(protocol), async () => Response.json(body), allowEndpoint);
+    await assert.rejects(provider.complete({ messages: [] }), (error: unknown) => {
+      assert.ok(error instanceof LlmProviderError);
+      assert.equal(error.code, 'invalid_provider_response');
+      assert.equal(error.provider, protocol);
+      assert.equal(error.model, 'model-1');
+      assert.equal(error.retryable, false);
+      return true;
+    });
+  });
+}
+
+test('Responses combines text parts and skips non-message output', async () => {
+  const provider = new HttpLlmProvider(profile('openai-responses'), async () => Response.json({
+    output: [{ type: 'reasoning' }, { content: [{ text: 'first ' }, { text: 'second' }] }],
+  }), allowEndpoint);
+  assert.equal((await provider.complete({ messages: [] })).text, 'first second');
+});
+
 test('HTTP provider failures never include response bodies or secrets', async () => {
   const provider = new HttpLlmProvider(profile('openai-chat'), async () => new Response('server leaked secret-value', { status: 500 }), allowEndpoint);
   await assert.rejects(

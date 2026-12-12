@@ -205,15 +205,28 @@ function messageShape(message: LlmMessage) {
   return { role: message.role, content: message.content };
 }
 
-function responseText(protocol: StoredLlmProfile['protocol'], data: any): string {
-  if (protocol === 'anthropic-messages') {
-    return (data?.content ?? []).map((block: { text?: string }) => block?.text ?? '').join('').trim();
+function contentText(blocks: unknown): string {
+  if (!Array.isArray(blocks)) return '';
+  let text = '';
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object' || Array.isArray(block)) return '';
+    if (block.text === undefined) continue;
+    if (typeof block.text !== 'string') return '';
+    text += block.text;
   }
+  return text.trim();
+}
+
+function responseText(protocol: StoredLlmProfile['protocol'], data: any): string {
+  if (protocol === 'anthropic-messages') return contentText(data?.content);
   if (protocol === 'openai-responses') {
     if (typeof data?.output_text === 'string') return data.output_text.trim();
-    return (data?.output ?? []).flatMap((item: any) => item?.content ?? []).map((part: any) => part?.text ?? '').join('').trim();
+    const output: unknown = data?.output;
+    if (!Array.isArray(output) || output.some(item => item?.content != null && !Array.isArray(item.content))) return '';
+    return contentText(output.flatMap(item => item?.content ?? []));
   }
-  return String(data?.choices?.[0]?.message?.content ?? '').trim();
+  const content = Array.isArray(data?.choices) ? data.choices[0]?.message?.content : undefined;
+  return typeof content === 'string' ? content.trim() : '';
 }
 
 function responseTruncated(protocol: StoredLlmProfile['protocol'], data: any): boolean {
