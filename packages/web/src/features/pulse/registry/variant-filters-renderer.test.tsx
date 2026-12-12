@@ -21,6 +21,7 @@ async function openFilters(
   t: TestContext,
   sources = metrics,
   count = async () => ({ fieldId: "region", count: 3 }),
+  members = ["East", "North", "West"],
 ) {
   const host = { nodeType: 1, children: [], createNodeMock: () => null };
   const globals = new Map(["window", "document", "HTMLElement", "IS_REACT_ACT_ENVIRONMENT"]
@@ -44,7 +45,7 @@ async function openFilters(
   t.mock.method(pulseDimensionalForkApi, "count", count);
   t.mock.method(pulseDimensionalForkApi, "values", async () => ({
     fieldId: "region", truncated: false,
-    values: ["East", "North", "West"].map(value => ({ key: value, label: value, value })),
+    values: members.map(value => ({ key: value, label: value, value })),
   }));
   const requests: PulseVariantRequestV1[] = [];
   const options = { unstable_isConcurrent: true, createNodeMock: host.createNodeMock };
@@ -191,3 +192,29 @@ for (const outcome of ["compatible", "incompatible", "failed"] as const) {
     assert.equal(root.findByProps({ className: "btn primary" }).props.disabled, outcome === "incompatible");
   });
 }
+
+test("a mode chosen before a single-value field loads cannot override its inherited scope", async (t) => {
+  const count = deferred<{ fieldId: string; count: number }>();
+  const { root, submit } = await openFilters(t, metrics, () => count.promise, ["West"]);
+  await act(async () => { root.findByProps({ "aria-label": "Edit Region filter" }).props.onClick(); });
+  const exclude = root.find(node => node.type === "span" && node.children.includes("Exclude selected"))
+    .parent!.findByType("input");
+  await act(async () => { exclude.props.onChange(); });
+  assert.equal(exclude.props.checked, true);
+
+  await act(async () => { count.resolve({ fieldId: "region", count: 1 }); });
+  assert.ok(root.findAllByProps({ role: "status" }).some(node =>
+    node.children.join("").includes("has only one value")));
+  assert.equal(root.findByProps({ className: "btn primary" }).props.disabled, true);
+  await act(async () => {
+    root.findByProps({ "aria-label": "Dimension field" }).props.onChange({ target: { value: "" } });
+  });
+  await act(async () => {
+    root.findByProps({ "aria-label": "Variant timeframe" }).props.onChange({ target: { value: "YEAR_TO_DATE" } });
+  });
+
+  const request = await submit();
+  assert.equal(request.timeframe?.key, "YEAR_TO_DATE");
+  assert.deepEqual(request.clauses, []);
+  assert.deepEqual(root.findAllByType("li").map(node => node.children.join("")), ["Region: West"]);
+});

@@ -320,6 +320,7 @@ export function DimensionalFork({
     if (
       valueContext !== `${sourceContextKey}\u0000${fieldId}` ||
       !selectedField ||
+      singleValue ||
       valuesLoading ||
       allLoading ||
       fieldsLoading ||
