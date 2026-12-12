@@ -478,8 +478,9 @@ Source reads retain their bounded worker pool.
 Explicit validation, authentication, permission, conflict, and throttling rejections are failed creations; timeouts, connection failures, server errors, and missing identifiers remain unknown.
 Unsent local refusals remain distinct from failed or unknown writes.
 Shared destinations retain their source mappings without multiplying destination counts.
-Only the primary result for a shared destination carries the normalized metric.
-Each alias keeps its own copy of `requestedSpecification` and points to the primary through `sharedWithSourceMetricId`.
+Only the primary result for a shared destination carries the normalized metric and `requestedSpecification` in the fork response.
+Other sources use `sharedWithSourceMetricId` to identify the primary result.
+`PulseVariantSummarySchema` restores the requested specification for each linked source and rejects missing, ambiguous, or mismatched references.
 Publication default-metric resolution, receipts, and undo remain independent of Manager variant patches.
 The card uses the unique successful BAN summary sparkline, one successful period-over-period insight, and the highest-scored successful supporting insight.
 Tableau supplies the chart, facts, and markup.

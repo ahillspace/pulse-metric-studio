@@ -1,5 +1,5 @@
 import {
-clearSession,closeDb,config,setSession,
+clearSession,closeDb,config,currentTableauMutationJob,setSession,
 TableauError,
 type TableauSession
 } from '@pulse-metric-studio/core';
@@ -527,10 +527,13 @@ test('identical destinations from different sources are created and owned once',
   assert.deepEqual(summary.results.map((result) => result.metricId), ['destination', 'destination']);
 });
 
-test('a shared destination with 200 sources and 1,000 SKU values fits the desktop response limit', async () => {
+for (const { sourceCount, poll } of [
+  { sourceCount: 200, poll: false },
+  { sourceCount: 600, poll: true },
+]) test(`a shared destination with ${sourceCount} sources and 1,000 SKU values fits the desktop response limit`, async () => {
   const context = { connectionId: 'fixture', serverUrl: session.serverUrl, siteId: session.siteId, datasourceLuid: catalog.datasourceLuid };
   const values = Array.from({ length: 1000 }, (_, index) => `SKU-${String(index).padStart(6, '0')}`);
-  const metrics = values.slice(0, 200).map(value => ({
+  const metrics = values.slice(0, sourceCount).map(value => ({
     id: `source-${value}`, definition_id: 'definition', is_default: false,
     specification: { filters: [{ field: 'SKU', categorical_values: [{ string_value: value }] }] },
   }));
@@ -545,28 +548,48 @@ test('a shared destination with 200 sources and 1,000 SKU values fits the deskto
     return Response.json({ metrics });
   };
   const app = Fastify();
+  const write = forkGate();
   const forkPlanService = new PulseForkPlanService(dependencies({
     getCatalog: async () => ({ ...catalog, dimensions: [field('sku', 'SKU')] }),
     queryValues: async () => values,
+    getOrCreate: async () => {
+      if (poll) {
+        currentTableauMutationJob()!.throttled();
+        await write.promise;
+      }
+      return { metricId: 'fork-1', created: true };
+    },
   }));
   registerPulseRoutes(app, { forkPlanService });
   try {
     const inventory = await loadPulseInventory(session, context.datasourceLuid, { refresh: true });
-    const response = await app.inject({ method: 'POST', url: '/api/pulse/metrics/fork', payload: {
+    let response = await app.inject({ method: 'POST', url: '/api/pulse/metrics/fork', payload: {
       version: 1, context, snapshotId: inventory.snapshotId, sourceMetricIds: metrics.map(metric => metric.id),
       clauses: [{ fieldId: 'sku', selection: { mode: 'VALUES', exclude: false, values } }],
     } });
+    if (poll) {
+      assert.equal(response.statusCode, 202);
+      write.resolve();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      response = await app.inject({ method: 'GET', url: `/api/pulse/jobs/${response.json().job.id}` });
+    }
     assert.equal(response.statusCode, 200);
     assert.ok(response.rawPayload.length <= 16 * 1024 * 1024, `Receipt was ${response.rawPayload.length} bytes`);
-    const summary = PulseVariantSummarySchema.parse(response.json());
+    const body = response.json<PulseForkPlanSummary>();
+    assert.equal(body.results.filter(result => result.requestedSpecification).length, 1);
+    const summary = PulseVariantSummarySchema.parse(body);
     assert.equal(summary.created, 1);
     assert.equal(summary.inventoryPatch?.upserts.length, 1);
     assert.equal(summary.results.length, metrics.length);
     const [primary, ...aliases] = summary.results;
     assert.equal(primary!.metric?.metricId, 'fork-1');
+    assert.deepEqual(primary!.requestedSpecification.filters, [{
+      field: 'SKU', operator: 'OPERATOR_EQUAL', include_null: false,
+      categorical_values: values.map(string_value => ({ string_value })),
+    }]);
     assert.ok(aliases.every(result => result.metricId === 'fork-1' && result.sharedWithSourceMetricId === primary!.sourceMetricId));
     assert.deepEqual(aliases.at(-1)?.requestedSpecification, primary!.requestedSpecification);
-  } finally { await app.close(); globalThis.fetch = originalFetch; }
+  } finally { write.resolve(); await app.close(); globalThis.fetch = originalFetch; }
 });
 
 test('dimension routes read every source from POST bodies and reject invalid input before provider calls', async () => {

@@ -501,6 +501,32 @@ export const PulseVariantResultSchema = z.object({
   requestedSpecification: z.record(z.unknown()),
   error: z.string().optional(),
 });
+// Only aliases can omit a specification. Restore it after validating the entire response,
+// since source ordering does not determine which result owns the destination.
+const variantResults = z.array(z.union([
+  PulseVariantResultSchema,
+  PulseVariantResultSchema.extend({ sharedWithSourceMetricId: id, requestedSpecification: z.undefined() }),
+])).transform((results, ctx): PulseVariantResult[] => {
+  const bySource = new Map(results.map(result => [result.sourceMetricId, result]));
+  if (bySource.size !== results.length) {
+    ctx.addIssue({ code: 'custom', message: 'Duplicate variant source identifier.' });
+    return z.NEVER;
+  }
+  return results.map((result, index) => {
+    if (result.requestedSpecification !== undefined) return result;
+    const primary = bySource.get(result.sharedWithSourceMetricId);
+    if (
+      primary?.requestedSpecification === undefined ||
+      primary.sharedWithSourceMetricId !== undefined ||
+      primary.metricId !== result.metricId ||
+      primary.definitionId !== result.definitionId
+    ) {
+      ctx.addIssue({ code: 'custom', path: [index, 'sharedWithSourceMetricId'], message: 'Missing or mismatched variant destination.' });
+      return z.NEVER;
+    }
+    return { ...result, requestedSpecification: primary.requestedSpecification };
+  });
+});
 export const PulseVariantSummarySchema = z.object({
   sent: z.boolean().optional(),
   throttle: TableauThrottleMetadataSchema.optional(),
@@ -512,9 +538,10 @@ export const PulseVariantSummarySchema = z.object({
   existing: z.number().int(),
   failed: z.number().int(),
   pendingVisibility: z.number().int(),
-  results: z.array(PulseVariantResultSchema),
+  results: variantResults,
 });
 export type PulseVariantResult = z.infer<typeof PulseVariantResultSchema>;
+export type PulseVariantSummaryInput = z.input<typeof PulseVariantSummarySchema>;
 export type PulseVariantSummary = z.infer<typeof PulseVariantSummarySchema>;
 export const PulseDeleteResultSchema = z.object({
   sent: z.boolean().optional(),

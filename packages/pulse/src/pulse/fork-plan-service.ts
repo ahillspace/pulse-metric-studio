@@ -11,7 +11,7 @@ import {
 import type {
   PulseVariantRequestV1,
   PulseVariantResult,
-  PulseVariantSummary,
+  PulseVariantSummaryInput,
 } from '@pulse-metric-studio/shared';
 import {
   compareCanonicalStrings,
@@ -42,7 +42,7 @@ const providerFailureCount = Symbol('providerFailureCount');
 export type PulseForkPlanStatus = PulseVariantResult['status'];
 export type PulseForkPlanRequestV1 = PulseVariantRequestV1;
 export type PulseForkPlanResult = PulseVariantResult;
-export type PulseForkPlanSummary = PulseVariantSummary;
+export type PulseForkPlanSummary = PulseVariantSummaryInput;
 
 type InternalPulseForkPlanSummary = PulseForkPlanSummary & {
   [providerFailureCount]?: number;
@@ -320,7 +320,7 @@ export class PulseForkPlanService {
       return outcome;
     });
 
-    const results: PulseForkPlanResult[] = failures.map(
+    const results: PulseForkPlanSummary['results'] = failures.map(
       (failure) => failure.result,
     );
     let providerFailures = failures.filter(
@@ -334,8 +334,8 @@ export class PulseForkPlanService {
         results.push(outcome);
       }
       const primary = 'result' in outcome ? outcome.result : outcome;
-      // Aliases point to the primary's normalized metric and retain their own requested specification.
-      const { metric: _metric, ...shared } = primary;
+      // The primary carries the destination data once. The summary decoder resolves each alias by source ID.
+      const { metric: _metric, requestedSpecification: _specification, ...shared } = primary;
       for (const sourceMetricId of planned[index]!.sourceMetricIds.slice(1)) {
         results.push({ ...structuredClone(shared), sourceMetricId,
           sharedWithSourceMetricId: primary.sourceMetricId,
@@ -584,7 +584,7 @@ function summarize(failures: FailedResult[]): PulseForkPlanSummary {
 }
 
 function summarizeResults(
-  results: PulseForkPlanResult[],
+  results: PulseForkPlanSummary['results'],
   providerFailures: number,
 ): PulseForkPlanSummary {
   const ordered = [...results].sort((left, right) =>
