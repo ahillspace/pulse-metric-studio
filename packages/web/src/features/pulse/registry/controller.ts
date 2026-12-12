@@ -122,6 +122,10 @@ function key(context: PulseDraftContext | null, owner: SessionOwner | null = nul
 }
 export { key as registryScopeKey };
 
+function isUnsentThrottle(error: unknown): boolean {
+  return error instanceof PulseApiError && error.status === 429 && error.throttle?.sent !== true;
+}
+
 export function registryResultsFor(state: RegistryState, context: PulseDraftContext | null, owner: SessionOwner | null) {
   if (!context) return null;
   if (owner) return key(context, owner) === key(state.context, state.owner) ? state.results : null;
@@ -708,6 +712,7 @@ export function createRegistryController(
           }
         } catch (error) {
           captureCooldown(scope, error);
+          const status = isUnsentThrottle(error) ? "not_attempted" : "unknown";
           record(scope, {
             kind: "fork",
             title: "Variant results",
@@ -716,9 +721,11 @@ export function createRegistryController(
               key: `fork:${metricId}`,
               metricId,
               metricLabel: labels.get(metricId) ?? metricId,
-              status: error instanceof PulseApiError && error.status === 429 && error.throttle?.sent !== true ? "not_attempted" : "unknown",
-              creationStatus: error instanceof PulseApiError && error.status === 429 && error.throttle?.sent !== true ? "not_attempted" : "unknown",
-              detail: error instanceof PulseApiError && error.status === 429 && error.throttle?.sent !== true ? `The request was not sent. ${errorMessage(error)}` : `The request did not return a receipt. Inspect Tableau before retrying. ${errorMessage(error)}`,
+              status,
+              creationStatus: status,
+              detail: status === "not_attempted"
+                ? `The request was not sent. ${errorMessage(error)}`
+                : `The request did not return a receipt. Inspect Tableau before retrying. ${errorMessage(error)}`,
             })),
           });
         } finally {
@@ -883,7 +890,7 @@ export function createRegistryController(
           failure = errorMessage(error);
           if (
             error instanceof PulseApiError &&
-            ([400, 401, 409, 422].includes(error.status) || (error.status === 429 && error.throttle?.sent !== true))
+            ([400, 401, 409, 422].includes(error.status) || isUnsentThrottle(error))
           ) {
             activeBatch?.targets.forEach((target) =>
               sent.delete(`${target.kind}:${target.id}`),
@@ -1025,7 +1032,7 @@ export function createRegistryController(
           }
         } catch (error) {
           captureCooldown(scope, error);
-          if (error instanceof PulseApiError && error.status === 429 && error.throttle?.sent !== true) sentCount = activeBatchStart;
+          if (isUnsentThrottle(error)) sentCount = activeBatchStart;
           failure = errorMessage(error);
         }
         const returnedPairs = new Set(
