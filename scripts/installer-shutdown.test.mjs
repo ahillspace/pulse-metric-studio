@@ -171,7 +171,15 @@ try {
 }
 `;
 
-function runInstaller(platform, action, close, update = false, custom = false, uninstallResult = '', registered = false, invalidDir = false, failure = '', invocation = 'file') {
+function runInstaller(platform, action, close, {
+  update = false,
+  custom = false,
+  uninstallResult = '',
+  registered = false,
+  invalidDir = false,
+  failure = '',
+  invocation = 'file',
+} = {}) {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-installer-shutdown-'));
   try {
     const mac = platform === 'macOS';
@@ -226,7 +234,7 @@ function runInstaller(platform, action, close, update = false, custom = false, u
 
 for (const failure of ['setup', 'filesystem', 'launch']) {
   test(`Windows update recovers from unexpected ${failure} failure`, { skip: !hasPowerShell }, () => {
-    const result = runInstaller('Windows', 'Install', 'closed', true, true, '', false, false, failure);
+    const result = runInstaller('Windows', 'Install', 'closed', { update: true, custom: true, failure });
     assert.notEqual(result.status, 0, result.output);
     assert.equal(result.channel, true);
     assert.match(result.updateError ?? '', /could not complete/i);
@@ -236,7 +244,7 @@ for (const failure of ['setup', 'filesystem', 'launch']) {
 }
 
 test('Windows update recovers when a normal close request throws', { skip: !hasPowerShell }, () => {
-  const result = runInstaller('Windows', 'Install', 'request-error', true, true);
+  const result = runInstaller('Windows', 'Install', 'request-error', { update: true, custom: true });
   assert.notEqual(result.status, 0, result.output);
   assert.equal(result.channel, true);
   assert.match(result.updateError ?? '', /could not complete/i);
@@ -246,7 +254,7 @@ test('Windows update recovers when a normal close request throws', { skip: !hasP
 
 for (const invocation of ['file', 'scriptblock']) {
   test(`Windows ${invocation} update preserves the specific failure and runs recovery once`, { skip: !hasPowerShell }, () => {
-    const result = runInstaller('Windows', 'Install', 'closed', true, true, '', false, false, 'setup-exit', invocation);
+    const result = runInstaller('Windows', 'Install', 'closed', { update: true, custom: true, failure: 'setup-exit', invocation });
     assert.notEqual(result.status, 0, result.output);
     assert.match(result.output, /exited with code 2/i);
     assert.match(result.updateError ?? '', /exited with code 2/i);
@@ -257,7 +265,7 @@ for (const invocation of ['file', 'scriptblock']) {
 
   for (const update of [false, true]) {
     test(`Windows ${invocation} ${update ? 'update' : 'uninstall'} preserves the close diagnostic`, { skip: !hasPowerShell }, () => {
-      const result = runInstaller('Windows', update ? 'Install' : 'Uninstall', 'keep-open', update, true, '', false, false, '', invocation);
+      const result = runInstaller('Windows', update ? 'Install' : 'Uninstall', 'keep-open', { update, custom: true, invocation });
       assert.notEqual(result.status, 0, result.output);
       assert.match(result.output, /could not finish closing/i);
       assert.doesNotMatch(result.output, /could not complete the operation/i);
@@ -272,14 +280,14 @@ for (const invocation of ['file', 'scriptblock']) {
 }
 
 test('Windows latest version lookup ignores local installation registry failures', { skip: !hasPowerShell }, () => {
-  const result = runInstaller('Windows', 'LatestVersion', 'closed', false, false, '', false, false, 'registry');
+  const result = runInstaller('Windows', 'LatestVersion', 'closed', { failure: 'registry' });
   assert.equal(result.status, 0, result.output);
   assert.match(result.output, /1\.2\.3/);
 });
 
 test('Windows uninstall retains channel and reports failure when removal fails', { skip: !hasPowerShell }, () => {
   for (const failure of ['failed', 'incomplete']) {
-    const result = runInstaller('Windows', 'Uninstall', 'closed', false, false, failure);
+    const result = runInstaller('Windows', 'Uninstall', 'closed', { uninstallResult: failure });
     assert.notEqual(result.status, 0, result.output);
     assert.equal(result.version, 'old');
     assert.equal(result.channel, true);
@@ -287,14 +295,14 @@ test('Windows uninstall retains channel and reports failure when removal fails',
 });
 
 test('Windows helper resolves an existing registered custom installation', { skip: !hasPowerShell }, () => {
-  const result = runInstaller('Windows', 'Uninstall', 'closed', false, true, '', true);
+  const result = runInstaller('Windows', 'Uninstall', 'closed', { custom: true, registered: true });
   assert.equal(result.status, 0, result.output);
   assert.equal(result.version, null);
   assert.equal(result.channel, false);
 });
 
 test('Windows helper rejects an invalid explicit installation directory before removal', { skip: !hasPowerShell }, () => {
-  const result = runInstaller('Windows', 'Uninstall', 'closed', false, true, '', false, true);
+  const result = runInstaller('Windows', 'Uninstall', 'closed', { custom: true, invalidDir: true });
   assert.notEqual(result.status, 0, result.output);
   assert.equal(result.version, 'old');
   assert.equal(result.channel, true);
@@ -302,10 +310,10 @@ test('Windows helper rejects an invalid explicit installation directory before r
 });
 
 test('Windows custom installation can uninstall and update from its actual directory', { skip: !hasPowerShell }, () => {
-  const uninstall = runInstaller('Windows', 'Uninstall', 'closed', false, true);
+  const uninstall = runInstaller('Windows', 'Uninstall', 'closed', { custom: true });
   assert.equal(uninstall.status, 0, uninstall.output);
   assert.equal(uninstall.version, null);
-  const update = runInstaller('Windows', 'Install', 'closed', true, true);
+  const update = runInstaller('Windows', 'Install', 'closed', { update: true, custom: true });
   assert.equal(update.status, 0, update.output);
   assert.equal(update.version, 'new');
   assert.ok(update.events.includes('launch-custom'));
@@ -314,7 +322,7 @@ test('Windows custom installation can uninstall and update from its actual direc
 for (const [failure, diagnostic] of [['mktemp', /temporary directory/i], ['mount', /mount point/i]]) {
   for (const update of [false, true]) {
     test(`macOS ${update ? 'update' : 'install'} handles ${failure} failure before replacement`, { skip: !shell }, () => {
-      const result = runInstaller('macOS', 'install', 'closed', update, false, '', false, false, failure);
+      const result = runInstaller('macOS', 'install', 'closed', { update, failure });
       assert.equal(result.status, 1, result.output);
       assert.match(result.output, new RegExp(`mock ${failure} failure`));
       if (update) assert.match(result.updateError ?? '', diagnostic);
@@ -330,7 +338,7 @@ for (const [failure, diagnostic] of [['mktemp', /temporary directory/i], ['mount
 }
 
 test('macOS failed promotion at an empty destination does not claim a restore', { skip: !shell }, () => {
-  const result = runInstaller('macOS', 'install', 'closed', false, true, '', false, false, 'promote');
+  const result = runInstaller('macOS', 'install', 'closed', { custom: true, failure: 'promote' });
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /could not move/i);
   assert.doesNotMatch(result.output, /previous version|put back|restored/i);
@@ -338,7 +346,7 @@ test('macOS failed promotion at an empty destination does not claim a restore', 
 });
 
 test('macOS failed promotion restores and reopens the previous app', { skip: !shell }, () => {
-  const result = runInstaller('macOS', 'install', 'closed', true, false, '', false, false, 'promote');
+  const result = runInstaller('macOS', 'install', 'closed', { update: true, failure: 'promote' });
   assert.equal(result.status, 1, result.output);
   assert.equal(result.version, 'old');
   assert.deepEqual(result.staged, []);
@@ -347,7 +355,7 @@ test('macOS failed promotion restores and reopens the previous app', { skip: !sh
 });
 
 test('macOS failed restore preserves the previous app and reports its location', { skip: !shell }, () => {
-  const result = runInstaller('macOS', 'install', 'closed', true, false, '', false, false, 'restore');
+  const result = runInstaller('macOS', 'install', 'closed', { update: true, failure: 'restore' });
   assert.equal(result.status, 1, result.output);
   assert.equal(result.version, null);
   assert.equal(result.events.includes('launch'), false);
@@ -361,7 +369,7 @@ test('macOS failed restore preserves the previous app and reports its location',
 });
 
 test('macOS update warns and finishes when the old bundle cannot be removed', { skip: !shell }, () => {
-  const result = runInstaller('macOS', 'install', 'closed', true, false, '', false, false, 'cleanup');
+  const result = runInstaller('macOS', 'install', 'closed', { update: true, failure: 'cleanup' });
   assert.equal(result.version, 'new');
   assert.equal(result.status, 0, result.output);
   assert.equal(result.staged.length, 1);
@@ -376,7 +384,7 @@ test('macOS update warns and finishes when the old bundle cannot be removed', { 
 });
 
 test('macOS uninstall leaves a different installation running with its update channel', { skip: !shell }, () => {
-  const result = runInstaller('macOS', 'uninstall', 'success', false, true);
+  const result = runInstaller('macOS', 'uninstall', 'success', { custom: true });
   assert.equal(result.status, 0, result.output);
   assert.match(result.output, /not installed at/);
   assert.equal(result.channel, true);
@@ -415,7 +423,7 @@ for (const platform of ['macOS', 'Windows']) {
     }
   }
   test(`${platform} approved in-app update installs and launches without another close`, { skip }, () => {
-    const result = runInstaller(platform, platform === 'macOS' ? 'install' : 'Install', 'closed', true);
+    const result = runInstaller(platform, platform === 'macOS' ? 'install' : 'Install', 'closed', { update: true });
     assert.equal(result.status, 0, result.output);
     assert.equal(result.version, 'new');
     assert.equal(result.events.includes('close'), false);
