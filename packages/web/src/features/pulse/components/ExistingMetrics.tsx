@@ -266,7 +266,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
         <div className="panel-body">
           Connect to Tableau to view existing metrics.
         </div>
-        {registry.results && !followOpen && (
+        {visible && registry.results && !followOpen && (
           <RegistryResultsModal
             cooldown={registry.cooldown}
             results={registry.results}

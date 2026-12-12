@@ -60,7 +60,9 @@ for (const kind of ["follow", "fork"] as const) test(`Manager keeps terminated $
   };
   t.mock.method(registryApi, "throttle", async () => ({ throttled: false, retryAt: null, serverTime: Date.now(), reason: null }));
   t.mock.method(globalThis, "fetch", async () => Response.json(receipt));
-  const renderer = await fixture.mount();
+  const keys = new EventTarget();
+  Object.assign(document, { addEventListener: keys.addEventListener.bind(keys), removeEventListener: keys.removeEventListener.bind(keys) });
+  const renderer = await fixture.mount(false);
   await act(async () => {
     if (kind === "follow") await useRegistry.getState().follow(kind, ids.map(metricId => ({ metricId, target: { id: "user", kind: "USER" } })), [], []);
     else await useRegistry.getState().fork({ version: 1, sourceMetricIds: ids, clauses: [] }, new Map());
@@ -69,6 +71,19 @@ for (const kind of ["follow", "fork"] as const) test(`Manager keeps terminated $
   assert.equal(useConnection.getState().session, null);
   assert.equal(useRegistry.getState().inventory, null);
   const dialogs = () => renderer.root.findAllByProps({ role: "dialog" });
+  const assertHidden = () => {
+    assert.equal(dialogs().length, 0, "the hidden Manager must not mount a results dialog");
+    const escape = Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" });
+    act(() => { keys.dispatchEvent(escape); });
+    assert.equal(escape.defaultPrevented, false);
+    assert.equal(Object.keys(useRegistry.getState().outcomes).length, 1, "Escape on another screen keeps unread results");
+  };
+  assertHidden();
+  act(() => renderer.update(<ExistingMetrics visible />));
+  assert.equal(dialogs().length, 1);
+  act(() => renderer.update(<ExistingMetrics visible={false} />));
+  assertHidden();
+  act(() => renderer.update(<ExistingMetrics visible />));
   assert.equal(dialogs().length, 1);
   const details = dialogs()[0].findByProps({ className: "result-list" }).findAllByType("li");
   assert.equal(details.length, 3);
