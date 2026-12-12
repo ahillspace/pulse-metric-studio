@@ -263,6 +263,41 @@ test('an incomplete candidate prevents guessing that another unflagged metric is
   assert.equal(await resolveDefaultMetricId(session, 'definition', 1), null);
 });
 
+for (const [issue, detail] of [
+  ['malformed period', { specification: { measurement_period: false } }],
+  ['numeric granularity', { specification: { measurement_period: { granularity: 1 } } }],
+  ['conflicting periods', { specification: monthToDate, metric_specification: { measurement_period: { granularity: 'GRANULARITY_BY_YEAR' } } }],
+] as const) {
+  test(`exact details with ${issue} cannot rely on a valid listed timeframe`, async () => {
+    globalThis.fetch = async input => Response.json(String(input).endsWith('/metrics/A')
+      ? { metric: { id: 'A', ...detail } }
+      : { metrics: [{ id: 'A', specification: monthToDate }] });
+    await assert.rejects(resolveDefaultMetricId(session, 'definition', 1),
+      (error: unknown) => error instanceof TableauError && error.status === 502);
+  });
+}
+
+test('a comparison-only specification does not hide dimensional filters in metric_specification', async () => {
+  globalThis.fetch = async input => Response.json(String(input).endsWith('/metrics/A')
+    ? { metric: { id: 'A', specification: { comparison: {} }, metric_specification: regional } }
+    : { metrics: [{ id: 'A', specification: monthToDate }] });
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 1), null);
+});
+
+test('a confirmed default without a timeframe cannot be replaced by an unflagged fallback', async () => {
+  let polls = 0;
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/metrics')) return Response.json({ metrics: ++polls === 1
+      ? [{ id: 'A', is_default: true }]
+      : [{ id: 'B', specification: monthToDate }] });
+    return Response.json({ metric: path.endsWith('/A') ? { id: 'A', is_default: true } : { id: 'B' } });
+  };
+  await assert.rejects(resolveDefaultMetricId(session, 'definition', 2),
+    (error: unknown) => error instanceof TableauError && error.status === 502);
+  assert.equal(polls, 1);
+});
+
 test('unexpected provider timeframe is reported without creating another metric', async () => {
   globalThis.fetch = async (_input, init) => {
     assert.notEqual(init?.method, 'POST');

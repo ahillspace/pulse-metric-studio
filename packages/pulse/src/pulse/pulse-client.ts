@@ -2,7 +2,6 @@ interface PulseDefinitionResponse { definition?: { metadata?: { id?: string; nam
 import type { TableauSession } from '@pulse-metric-studio/core';
 import { TableauError,TableauMutationStoppedError,TABLEAU_MUTATION_TIMEOUT_MS,TableauMutationPacer,tableauMutationProgress,TableauResponseSizeError,apiPath,deleteReq,getJson,isPastEndError,postJson,logTableauEvent,withTableauOperation } from '@pulse-metric-studio/core';
 import { boundedProviderDiagnostic,type PulseProviderDiagnostic } from './provider-diagnostics.js';
-import { metricSpecification } from './metric-facts.js';
 import { pulseOperationErrorMessage } from './operation-errors.js';
 
 /**
@@ -244,10 +243,8 @@ async function findDefaultMetric(
   for (const candidate of candidates) {
     const id = stringValue(candidate.id ?? candidate.metadata?.id);
     assertPublicationMetric(candidate, id, definitionId, siteId);
-    const specification = metricSpecification(candidate);
-    let monthToDate = isMonthToDate(specification);
-    if (hasDimensionFilters(specification) ||
-        (!explicit && candidates.length > 1 && monthToDate === false)) {
+    let timeframe = publicationTimeframe(candidate);
+    if (timeframe === 'filtered' || (!explicit && candidates.length > 1 && timeframe === 'other')) {
       inspected.set(id, 'variant');
       continue;
     }
@@ -259,25 +256,25 @@ async function findDefaultMetric(
       continue;
     }
     let detail: PulseExactMetric | undefined;
-    if (!explicit || monthToDate === undefined) {
+    if (!explicit || timeframe === 'incomplete') {
       if (reads >= DEFAULT_METRIC_DETAILS_PER_POLL) return null;
       reads++;
       detail = await getPulseMetric(session, id);
       assertPublicationMetric(detail, id, definitionId, siteId);
-      const exact = metricSpecification(detail);
-      if (detail.is_default === false || hasDimensionFilters(exact)) {
+      timeframe = publicationTimeframe(candidate, detail);
+      if (detail.is_default === false || timeframe === 'filtered') {
         inspected.set(id, 'variant');
         continue;
       }
-      if (exact?.measurement_period) monthToDate = isMonthToDate(exact);
     }
     const confirmed = candidate.is_default === true || detail?.is_default === true;
-    if (monthToDate === undefined) {
+    if (timeframe === 'incomplete') {
+      if (confirmed) throw new PulseContractError('Tableau did not provide the default metric timeframe.');
       inspected.set(id, 'incomplete');
       unresolved.push(id);
       continue;
     }
-    if (!monthToDate) {
+    if (timeframe === 'other') {
       if (!confirmed && candidates.length > 1) {
         inspected.set(id, 'variant');
         continue;
@@ -304,15 +301,30 @@ class PulseContractError extends TableauError {
   constructor(message: string, body = '') { super(message, 502, body); }
 }
 
-// Newly published definitions have no dimension filters on their initial metric.
-function hasDimensionFilters(specification: Record<string, unknown> | null): boolean {
-  return Array.isArray(specification?.filters) && specification.filters.length > 0;
-}
-
-function isMonthToDate(specification: Record<string, unknown> | null): boolean | undefined {
-  const period = specification?.measurement_period;
-  if (!isRecord(period) || !stringValue(period.granularity) || !stringValue(period.range)) return undefined;
-  return period.granularity === 'GRANULARITY_BY_MONTH' && period.range === 'RANGE_CURRENT_PARTIAL';
+// Publication creates an unfiltered metric. Neither response shape may hide a filter or a contradictory period.
+function publicationTimeframe(...metrics: PulseExactMetric[]) {
+  const fields = { granularity: '', range: '' };
+  let complete = false;
+  for (const spec of metrics.flatMap(metric => [metric.specification, metric.metric_specification])) {
+    if (spec === undefined) continue;
+    if (!isRecord(spec) || (spec.filters !== undefined && !Array.isArray(spec.filters)))
+      throw new PulseContractError('Tableau returned an invalid metric specification.');
+    if (Array.isArray(spec.filters) && spec.filters.length) return 'filtered';
+    const period = spec.measurement_period;
+    if (period === undefined) continue;
+    if (!isRecord(period)) throw new PulseContractError('Tableau returned an invalid measurement period.');
+    for (const key of ['granularity', 'range'] as const) {
+      if (period[key] === undefined) continue;
+      const value = stringValue(period[key]);
+      if (!value || (fields[key] && fields[key] !== value))
+        throw new PulseContractError('Tableau returned invalid or conflicting metric timeframes.');
+      fields[key] = value;
+    }
+    if (period.granularity !== undefined && period.range !== undefined) complete = true;
+  }
+  if (!complete) return 'incomplete';
+  return fields.granularity === 'GRANULARITY_BY_MONTH' && fields.range === 'RANGE_CURRENT_PARTIAL'
+    ? 'month-to-date' : 'other';
 }
 
 export interface ForkResult {
