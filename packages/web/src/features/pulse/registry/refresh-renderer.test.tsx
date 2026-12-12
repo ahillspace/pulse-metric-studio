@@ -251,6 +251,41 @@ test("permission metadata refresh retains the mounted Manager preview scope", as
 });
 
 
+test("Manager keeps unrelated previews but closes a deleted metric and discards its pending refresh", async (t) => {
+  const fixture = await setup(t, "preview-deletion");
+  const source = { ...inventory(), revision: 1, viewId: "stable-view" };
+  source.definitions[0].metrics[0].name = "Revenue";
+  source.definitions.push(inventory("other").definitions[0]);
+  const image = { metricId: "metric", definitionId: "definition-metric", name: "Revenue", imageDataUrl: "data:image/png;base64,aW1hZ2U=", generatedAt: 1 };
+  const held = deferred<Response>();
+  let requests = 0;
+  t.mock.method(registryApi, "inventory", async () => source);
+  t.mock.method(registryApi, "followState", async () => ({ ...completeReadState(), selectedGroupId: null }));
+  t.mock.method(registryApi, "throttle", async () => ({ throttled: false, retryAt: null, serverTime: Date.now(), reason: null }));
+  t.mock.method(globalThis, "fetch", async () => ++requests === 1 ? Response.json(image) : held.promise);
+  const renderer = await fixture.mount(true);
+  await act(async () => { renderer.root.findAll(node => node.type === "button" && node.children.includes("Expand all"))[0].props.onClick(); });
+  await act(async () => { renderer.root.findByProps({ "aria-label": "Preview Revenue" }).props.onClick(); });
+  const patch = (revision: number, removedMetricIds: string[]) => {
+    const current = useRegistry.getState().inventory!;
+    act(() => useRegistry.setState({ inventory: applyInventoryPatch(current, {
+      version: 1, baseSnapshotId: current.snapshotId, snapshotId: `patch-${revision}`, viewId: source.viewId, revision,
+      removedMetricIds, removedDefinitionIds: [], upserts: [],
+    }) }));
+  };
+  patch(2, ["other"]);
+  assert.equal(renderer.root.findByType("img").props.src, image.imageDataUrl);
+  await act(async () => { renderer.root.findAll(node => node.type === "button" && node.children.includes("Refresh"))[0].props.onClick(); });
+  assert.equal(requests, 2);
+  patch(3, ["metric"]);
+  assert.equal(renderer.root.findAllByType(MetricPreview).length, 0);
+  await act(async () => { held.resolve(Response.json(image)); });
+  assert.equal(useRegistry.getState().pendingProviderOperations, 0);
+  assert.equal(renderer.root.findAllByType(MetricPreview).length, 0);
+  act(() => useRegistry.setState({ inventory: { ...source, revision: 4, snapshotId: "new-snapshot" } }));
+  assert.equal(renderer.root.findAllByType(MetricPreview).length, 0, "a later inventory cannot revive the deleted preview");
+});
+
 test("mounted Manager preserves expansion and selection without demanding new relationships after a create patch", async (t) => {
   const fixture = await setup(t, "local-create-patch");
   const source = { ...inventory(), revision: 1, viewId: "create-view" };

@@ -121,10 +121,6 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
     usePreview.getState().setScope(previewScope);
     return () => usePreview.getState().setScope(null);
   }, [previewScope, usePreview]);
-  const previewVisible = Boolean(
-    previewScope && preview.scope === previewScope && preview.metric,
-  );
-
   const allMetrics = useMemo(
     () => flattenMetrics(existing?.definitions ?? []),
     [existing],
@@ -133,6 +129,14 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
     () => new Map(allMetrics.map((metric) => [metric.metricId, metric])),
     [allMetrics],
   );
+  const previewInInventory = preview.metric &&
+    metricById.get(preview.metric.metricId)?.definitionId === preview.metric.definitionId;
+  const previewVisible = Boolean(
+    previewScope && preview.scope === previewScope && previewInInventory,
+  );
+  useEffect(() => {
+    if (preview.metric && !previewInInventory) preview.close();
+  }, [preview.metric, previewInInventory, preview.close]);
   const selectedMetricIds = useMemo(
     () => new Set(plan.selectedMetricIds),
     [plan.selectedMetricIds],
