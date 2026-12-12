@@ -429,6 +429,9 @@ export async function listSubscriptionPage(session: TableauSession, input: { met
   const subscriptions = normalizeSubscriptionEnvelope(data);
   const next = isRecord(data) ? data.next_page_token : undefined;
   if (next !== undefined && next !== '' && (typeof next !== 'string' || !next.trim())) throw new TableauError('Pulse follower inventory has an invalid continuation.', 502);
+  if (input.metricId && subscriptions.some(record => record.metricId && record.metricId !== input.metricId)) {
+    throw new PulseContractError('Tableau returned a subscription for a different metric.');
+  }
   if (!input.metricId && subscriptions.some(record => !record.metricId)) throw new TableauError('Site subscriptions require metric identifiers.', 502);
   return { subscriptions: subscriptions.map(record => input.metricId ? { ...record, metricId: record.metricId ?? input.metricId } : record), nextPageToken: typeof next === 'string' && next ? next : null };
 }

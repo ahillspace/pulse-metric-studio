@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 import { clearSession, setSession, postJson, getJson, type TableauSession } from '@pulse-metric-studio/core';
 import { defaultDependencies } from '../application/registry-dependencies.js';
-import { followTargets, unfollowTargets } from '../application/subscriptions.js';
+import { followTargets, getFollowState, unfollowTargets } from '../application/subscriptions.js';
 import Fastify from 'fastify';
 import { registerPulseRoutes } from './routes.js';
 const originalFetch = globalThis.fetch;
@@ -22,6 +22,38 @@ test('three mixed recipients on one metric use one supported POST and identity m
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0], { metric_id: 'metric', followers: [{ user_id: 'recipient-a' }, { user_id: 'recipient-b' }, { group_id: 'recipient-c' }] });
   assert.deepEqual(results.map((result) => result.status), ['followed', 'followed', 'followed']);
+});
+
+test('a targeted read cannot attribute a follower from another metric to the requested metric', async () => {
+  globalThis.fetch = async input => Response.json({
+    subscriptions: new URL(String(input)).searchParams.has('metric_id')
+      ? [{ metric_id: 'other', id: 'other-subscription', follower: { user_id: session.userId } }]
+      : [],
+  });
+
+  const state = await getFollowState(session, session.userId, [], ['metric'], { detail: true });
+  assert.equal(state.userFollowsByMetricId.metric, undefined);
+  assert.equal(state.availabilityByMetricId.metric?.relationshipStatus, 'unavailable');
+});
+
+test('unfollow rejects a mismatched later page before deleting any subscriptions', async () => {
+  const deletes: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (init?.method === 'DELETE') {
+      deletes.push(url.pathname);
+      return new Response(null, { status: 204 });
+    }
+    const follower = { user_id: 'recipient-a' };
+    return Response.json(url.searchParams.has('page_token')
+      ? { subscriptions: [{ subscription: { metric_id: 'other', id: 'other-subscription', follower } }] }
+      : { subscriptions: [{ metric_id: 'metric', id: 'matching-subscription', follower }], next_page_token: 'more' });
+  };
+
+  const [result] = await unfollowTargets(session, { operations: [operations[0]!] });
+  assert.deepEqual(deletes, []);
+  assert.equal(result?.status, 'failed');
+  assert.equal(result?.sent, false);
 });
 
 test('a missing returned recipient remains unknown without replay', async () => {
