@@ -65,6 +65,82 @@ test('a month-to-date candidate remains usable when both metric reads omit the d
   assert.equal(await resolveDefaultMetricId(session, 'definition', 1), 'unflagged');
 });
 
+test('publication can find the default after an unflagged month-to-date variant', async () => {
+  const metrics = ['variant', 'default'].map(id => ({ id, specification: monthToDate }));
+  const reads: string[] = [];
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/metrics')) return Response.json({ metrics });
+    const id = path.split('/').at(-1);
+    reads.push(path);
+    return Response.json({ metric: { id, is_default: id === 'default', specification: monthToDate } });
+  };
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 1), 'default');
+  assert.deepEqual(reads, ['/api/-/pulse/metrics/variant', '/api/-/pulse/metrics/default']);
+});
+
+test('an identifier-only primary can resolve alongside an explicitly excluded variant', async () => {
+  globalThis.fetch = async input => Response.json(String(input).endsWith('/metrics/primary')
+    ? { metadata: { id: 'primary' }, is_default: true, specification: monthToDate }
+    : { metrics: [{ id: 'variant', is_default: false }, { metadata: { id: 'primary' } }] });
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 1), 'primary');
+});
+
+for (const [problem, detail] of [
+  ['mismatched', { metric: { id: 'other', is_default: true, specification: monthToDate } }],
+  ['conflicting', { id: 'candidate', metadata: { id: 'other' }, is_default: true }],
+  ['malformed', { error: 'failed' }],
+] as const) {
+  test(`a ${problem} exact metric response cannot confirm the listed candidate`, async () => {
+    let reads = 0;
+    globalThis.fetch = async input => {
+      reads++;
+      return Response.json(String(input).endsWith('/metrics/candidate')
+        ? detail
+        : { metrics: [{ id: 'candidate', specification: monthToDate }] });
+    };
+    await assert.rejects(resolveDefaultMetricId(session, 'definition', 2),
+      (error: unknown) => error instanceof TableauError && error.status === 502);
+    assert.equal(reads, 2, 'A permanent detail contract error stops further polling.');
+  });
+}
+
+test('an unusually large unflagged inventory has a bounded number of detail reads per poll', async () => {
+  const metrics = Array.from({ length: 100 }, (_, index) => ({ id: String(index), specification: monthToDate }));
+  let details = 0;
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/metrics')) return Response.json({ metrics });
+    details++;
+    return Response.json({ metric: { id: path.split('/').at(-1), is_default: false } });
+  };
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 1), null);
+  assert.ok(details <= 5);
+});
+
+test('later polls advance past previously excluded variants without repeating their detail reads', async () => {
+  const metrics = Array.from({ length: 6 }, (_, index) => ({ id: String(index), specification: monthToDate }));
+  const details: string[] = [];
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/metrics')) return Response.json({ metrics });
+    const id = path.split('/').at(-1)!;
+    details.push(id);
+    return Response.json({ metric: { id, is_default: id === '5' } });
+  };
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 2), '5');
+  assert.deepEqual(details, ['0', '1', '2', '3', '4', '5']);
+});
+
+test('multiple unflagged month-to-date metrics remain pending when neither is confirmed', async () => {
+  const metrics = ['one', 'two'].map(id => ({ id, specification: monthToDate }));
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    return Response.json(path.endsWith('/metrics') ? { metrics } : { metric: { id: path.split('/').at(-1) } });
+  };
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 1), null);
+});
+
 test('unexpected provider timeframe is reported without creating another metric', async () => {
   globalThis.fetch = async (_input, init) => {
     assert.notEqual(init?.method, 'POST');

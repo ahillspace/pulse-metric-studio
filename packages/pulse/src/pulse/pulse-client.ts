@@ -2,6 +2,7 @@ interface PulseDefinitionResponse { definition?: { metadata?: { id?: string; nam
 import type { TableauSession } from '@pulse-metric-studio/core';
 import { TableauError,TableauMutationStoppedError,TABLEAU_MUTATION_TIMEOUT_MS,TableauMutationPacer,tableauMutationProgress,TableauResponseSizeError,apiPath,deleteReq,getJson,isPastEndError,postJson,logTableauEvent,withTableauOperation } from '@pulse-metric-studio/core';
 import { boundedProviderDiagnostic,type PulseProviderDiagnostic } from './provider-diagnostics.js';
+import { metricSpecification } from './metric-facts.js';
 import { pulseOperationErrorMessage } from './operation-errors.js';
 
 /**
@@ -187,28 +188,15 @@ export async function resolveDefaultMetricId(
   attempts = 6,
 ): Promise<string | null> {
   let lastFailure: unknown;
+  const variants = new Set<string>();
   for (let i = 0; i < attempts; i++) {
     if (i > 0) await sleep(1200 * i);
     try {
       const metrics = await listMetricsForDefinition(session, definitionId);
       // A healthy read can show variants before the default has propagated.
       lastFailure = undefined;
-      const candidate = metrics.find((metric) => metric.is_default === true)
-        ?? metrics.find((metric) => metric.is_default === undefined
-          && (metrics.length === 1 || isMonthToDate(metric.specification)));
-      const id = candidate?.id ?? candidate?.metadata?.id ?? null;
-      if (candidate && id) {
-        const detail = candidate.is_default === undefined || candidate.specification == null
-          ? await getPulseMetric(session, id)
-          : undefined;
-        if (detail?.is_default === false) continue;
-        if (!isMonthToDate(detail?.specification ?? candidate.specification)) {
-          throw new UnexpectedDefaultMetricError(
-            'Tableau created the definition, but its initial metric is not month-to-date. Open it in Pulse to review its timeframe.',
-          );
-        }
-        return id;
-      }
+      const id = await findDefaultMetric(session, metrics, variants);
+      if (id) return id;
     } catch (e) {
       const retryable = e instanceof TableauError && !(e instanceof PulseContractError) && !(e instanceof TableauResponseSizeError)
         && e.kind !== 'auth' && (e.kind === 'network' || [404, 408, 429].includes(e.status) || e.status >= 500);
@@ -218,6 +206,53 @@ export async function resolveDefaultMetricId(
   }
   if (lastFailure !== undefined) throw lastFailure;
   return null;
+}
+
+// Bound detail requests even when a large inventory omits every default flag.
+const DEFAULT_METRIC_DETAILS_PER_POLL = 5;
+
+async function findDefaultMetric(
+  session: TableauSession,
+  metrics: PulseExactMetric[],
+  variants: Set<string>,
+): Promise<string | null> {
+  const explicit = metrics.find(metric => metric.is_default === true);
+  const candidates = explicit ? [explicit] : metrics.filter(metric => metric.is_default === undefined);
+  const unflagged: string[] = [];
+  let reads = 0;
+  for (const candidate of candidates) {
+    const id = stringValue(candidate.id ?? candidate.metadata?.id);
+    if (!explicit && variants.has(id)) continue;
+    const listed = metricSpecification(candidate);
+    if (!explicit && candidates.length > 1 && listed && !isMonthToDate(listed)) continue;
+
+    let detail: PulseExactMetric | undefined;
+    if (!explicit || !listed) {
+      if (reads >= DEFAULT_METRIC_DETAILS_PER_POLL) return null;
+      reads++;
+      detail = await getPulseMetric(session, id);
+      const ids = [detail.id, detail.metadata?.id].filter(value => value !== undefined);
+      if (!ids.length || ids.some(value => value !== id) ||
+          (detail.is_default !== undefined && typeof detail.is_default !== 'boolean')) {
+        throw new PulseContractError('Tableau did not return the requested metric identity.');
+      }
+      if (detail.is_default === false) {
+        variants.add(id);
+        continue;
+      }
+    }
+    const confirmed = candidate.is_default === true || detail?.is_default === true;
+    if (!isMonthToDate((detail && metricSpecification(detail)) ?? listed)) {
+      if (!confirmed && candidates.length > 1) continue;
+      throw new UnexpectedDefaultMetricError(
+        'Tableau created the definition, but its initial metric is not month-to-date. Open it in Pulse to review its timeframe.',
+      );
+    }
+    if (confirmed) return id;
+    unflagged.push(id);
+  }
+  // Older responses can omit the flag on both reads. Never break a tie by list order.
+  return unflagged.length === 1 ? unflagged[0]! : null;
 }
 
 class UnexpectedDefaultMetricError extends Error {}
