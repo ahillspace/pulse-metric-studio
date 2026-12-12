@@ -230,6 +230,10 @@ async function findDefaultMetric(
   siteId: string,
   inspected: Map<string, 'variant' | 'unflagged'>,
 ): Promise<string | null> {
+  // Later summaries can omit flags that Tableau already supplied.
+  for (const metric of metrics) {
+    if (metric.is_default === false) inspected.set(stringValue(metric.id ?? metric.metadata?.id), 'variant');
+  }
   const defaults = metrics.filter(metric => metric.is_default === true);
   if (defaults.length > 1) return null;
   const explicit = defaults.length === 1;
@@ -239,8 +243,12 @@ async function findDefaultMetric(
   for (const candidate of candidates) {
     const id = stringValue(candidate.id ?? candidate.metadata?.id);
     assertPublicationMetric(candidate, id, definitionId, siteId);
-    const listed = metricSpecification(candidate);
-    if (!explicit && candidates.length > 1 && listed && !isMonthToDate(listed)) continue;
+    let specification = metricSpecification(candidate);
+    if (hasDimensionFilters(specification) ||
+        (!explicit && candidates.length > 1 && specification?.measurement_period && !isMonthToDate(specification))) {
+      inspected.set(id, 'variant');
+      continue;
+    }
 
     // Retain evidence across a bounded scan, without letting it override new explicit flags.
     const previous = inspected.get(id);
@@ -249,19 +257,24 @@ async function findDefaultMetric(
       continue;
     }
     let detail: PulseExactMetric | undefined;
-    if (!explicit || !listed) {
+    if (!explicit || !specification?.measurement_period) {
       if (reads >= DEFAULT_METRIC_DETAILS_PER_POLL) return null;
       reads++;
       detail = await getPulseMetric(session, id);
       assertPublicationMetric(detail, id, definitionId, siteId);
-      if (detail.is_default === false) {
+      const exact = metricSpecification(detail);
+      if (detail.is_default === false || hasDimensionFilters(exact)) {
         inspected.set(id, 'variant');
         continue;
       }
+      if (exact?.measurement_period) specification = exact;
     }
     const confirmed = candidate.is_default === true || detail?.is_default === true;
-    if (!isMonthToDate((detail && metricSpecification(detail)) ?? listed)) {
-      if (!confirmed && candidates.length > 1) continue;
+    if (!isMonthToDate(specification)) {
+      if (!confirmed && candidates.length > 1) {
+        inspected.set(id, 'variant');
+        continue;
+      }
       throw new UnexpectedDefaultMetricError(
         'Tableau created the definition, but its initial metric is not month-to-date. Open it in Pulse to review its timeframe.',
       );
@@ -281,6 +294,11 @@ class UnexpectedDefaultMetricError extends Error {}
 /** A successful HTTP read with an unusable provider contract cannot establish pending visibility. */
 class PulseContractError extends TableauError {
   constructor(message: string, body = '') { super(message, 502, body); }
+}
+
+// Newly published definitions have no dimension filters on their initial metric.
+function hasDimensionFilters(specification: Record<string, unknown> | null): boolean {
+  return Array.isArray(specification?.filters) && specification.filters.length > 0;
 }
 
 function isMonthToDate(specification: unknown): boolean {

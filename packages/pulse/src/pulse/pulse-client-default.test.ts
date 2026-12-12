@@ -180,6 +180,56 @@ test('multiple unflagged month-to-date metrics remain pending when neither is co
   assert.equal(await resolveDefaultMetricId(session, 'definition', 1), null);
 });
 
+test('a previously listed variant stays excluded if a later poll omits its default flag', async () => {
+  const variant = { id: 'variant', specification: monthToDate };
+  let polls = 0;
+  globalThis.fetch = async input => Response.json(String(input).endsWith('/metrics/variant')
+    ? { metric: variant }
+    : { metrics: [++polls === 1 ? { ...variant, is_default: false } : variant] });
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 2), null);
+  assert.equal(polls, 2);
+});
+
+const regional = {
+  ...monthToDate,
+  filters: [{ field: 'Region', operator: 'OPERATOR_EQUAL', categorical_values: [{ string_value: 'Captured West' }], include_null: false }],
+};
+
+test('a partial unfiltered summary is checked before following a dimensional month-to-date metric', async () => {
+  const variant = { id: 'variant', specification: regional };
+  const primary = { id: 'primary', specification: { filters: [] } };
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/metrics')) return Response.json({ metrics: [variant, primary] });
+    return Response.json({ metric: path.endsWith('/primary')
+      ? { id: 'primary', is_default: true, specification: monthToDate }
+      : variant });
+  };
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 1), 'primary');
+});
+
+test('a dimensional filter in the exact response disqualifies an otherwise unflagged candidate', async () => {
+  globalThis.fetch = async input => Response.json(String(input).endsWith('/metrics/variant')
+    ? { metric: { id: 'variant', specification: regional } }
+    : { metrics: [{ id: 'variant', specification: monthToDate }] });
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 1), null);
+});
+
+test('yearly details do not consume the next poll before an identifier-only default', async () => {
+  const metrics = Array.from({ length: 6 }, (_, index) => ({ id: String(index) }));
+  const yearly = { measurement_period: { granularity: 'GRANULARITY_BY_YEAR', range: 'RANGE_CURRENT_PARTIAL' } };
+  const details: string[] = [];
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/metrics')) return Response.json({ metrics });
+    const id = path.split('/').at(-1)!;
+    details.push(id);
+    return Response.json({ metric: id === '5' ? { id, is_default: true, specification: monthToDate } : { id, specification: yearly } });
+  };
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 2), '5');
+  assert.deepEqual(details, ['0', '1', '2', '3', '4', '5']);
+});
+
 test('unexpected provider timeframe is reported without creating another metric', async () => {
   globalThis.fetch = async (_input, init) => {
     assert.notEqual(init?.method, 'POST');
