@@ -517,8 +517,12 @@ export async function batchCreateSubscriptions(session: TableauSession, items: S
           accept: 'application/vnd.tableau.pulse.subscriptionservice.v1.BatchCreateSubscriptionsResponse+json',
           timeoutMs: TABLEAU_MUTATION_TIMEOUT_MS,
         }));
-        try { records = normalizeSubscriptionEnvelope({ subscriptions: subscriptionRecords(data).filter((record) => record.metric_id === undefined || record.metric_id === metricId) }); }
-        catch { records = []; }
+        try {
+          // An unrelated receipt cannot confirm this metric or invalidate other recipients.
+          records = subscriptionRecords(data)
+            .filter(record => subscriptionMetricIds(record).every(id => id === metricId))
+            .map(normalizeSubscriptionRecord);
+        } catch { records = []; }
       } catch (error) {
         if (error instanceof TableauError && error.status === 429) throw new SubscriptionBatchInterrupted(error, results, batch[0]!, batch);
         if (!(error instanceof TableauError) || error.kind === 'auth' || error.kind === 'network' || error.status >= 500) {
@@ -765,6 +769,14 @@ function recordArray(values: unknown[], label: string): Record<string, unknown>[
   });
 }
 
+function subscriptionMetricIds(record: Record<string, unknown>): string[] {
+  const nestedSubscription = isRecord(record.subscription) ? record.subscription : undefined;
+  const metric = isRecord(record.metric) ? record.metric : undefined;
+  const metadata = metric && isRecord(metric.metadata) ? metric.metadata : undefined;
+  return [record.metric_id, nestedSubscription?.metric_id, metric?.id, metadata?.id]
+    .filter(value => value !== undefined).map(stringValue);
+}
+
 function normalizeSubscriptionRecord(record: Record<string, unknown>, index: number): SubscriptionRecord {
   const nestedSubscription = isRecord(record.subscription) ? record.subscription : undefined;
   const follower = firstRecord(
@@ -805,10 +817,7 @@ function normalizeSubscriptionRecord(record: Record<string, unknown>, index: num
     ?? nestedSubscription?.id
     ?? (record.subscriber_id && record.follower ? record.subscriber_id : undefined),
   );
-  const metric = isRecord(record.metric) ? record.metric : undefined;
-  const metadata = metric && isRecord(metric.metadata) ? metric.metadata : undefined;
-  const metricIds = [record.metric_id, nestedSubscription?.metric_id, metric?.id, metadata?.id]
-    .map(stringValue).filter(Boolean);
+  const metricIds = subscriptionMetricIds(record).filter(Boolean);
   const [metricId] = metricIds;
   if (metricIds.some(value => value !== metricId)) {
     throw new PulseContractError('Tableau returned conflicting metric identifiers for a subscription.');

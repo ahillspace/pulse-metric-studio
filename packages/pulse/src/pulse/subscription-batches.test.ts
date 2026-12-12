@@ -85,6 +85,29 @@ for (const conflict of ['subscription', 'metric', 'metadata', 'none'] as const) 
   });
 }
 
+for (const mismatch of ['nested', 'metadata', 'conflicting'] as const) {
+  test(`a ${mismatch} metric mismatch in a follow receipt leaves only that recipient unconfirmed`, async () => {
+    let posts = 0;
+    globalThis.fetch = async (_input, init) => {
+      if (init?.method === 'GET') return Response.json({ subscriptions: [] });
+      posts++;
+      return Response.json({ subscriptions: [
+        { subscription: { metric_id: 'metric', follower: { user_id: 'recipient-a' } } },
+        mismatch === 'metadata'
+          ? { metric: { metadata: { id: 'other' } }, follower: { user_id: 'recipient-b' } }
+          : {
+              ...(mismatch === 'conflicting' ? { metric_id: 'metric' } : {}),
+              subscription: { metric_id: 'other', follower: { user_id: 'recipient-b' } },
+            },
+        { follower: { group_id: 'recipient-c' } },
+      ] });
+    };
+    const results = await followTargets(session, { operations });
+    assert.deepEqual(results.map(result => result.status), ['followed', 'unknown', 'followed']);
+    assert.equal(posts, 1);
+  });
+}
+
 test('a missing returned recipient remains unknown without replay', async () => {
   let posts = 0;
   globalThis.fetch = async (_input, init) => {
