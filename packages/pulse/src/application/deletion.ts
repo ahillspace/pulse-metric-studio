@@ -85,10 +85,16 @@ export class PulseDeletionService {
       );
       if (!definition || !metric) throw selectionUnavailable();
       if (definitionIds.includes(definition.definitionId)) continue;
-      if (metric.isDefault !== false)
+      if (metric.isDefault === true)
         throw new PulseApplicationError(
           "delete_default_metric",
           "Default metrics require an explicit whole-definition deletion review.",
+          409,
+        );
+      if (metric.isDefault !== false)
+        throw new PulseApplicationError(
+          "delete_default_status_unknown",
+          "The loaded metrics do not show whether a selected metric is the default. Refresh metrics and review the selection again.",
           409,
         );
       targets.push({

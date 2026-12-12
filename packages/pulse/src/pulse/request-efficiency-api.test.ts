@@ -25,10 +25,11 @@ test('warm Manager create and duplicate use only authoritative writes and immuta
   try {
     const inventoryResponse = await app.inject({ method: 'GET', url: '/api/pulse/existing-metrics?datasourceLuid=datasource&refresh=true' });
     assert.equal(inventoryResponse.statusCode, 200, inventoryResponse.body);
+    const context = { connectionId: 'connection', serverUrl: session.serverUrl, siteId: 'site', datasourceLuid: 'datasource' };
     let inventory = inventoryResponse.json();
     for (const expected of ['created', 'existing']) {
       calls.length = 0;
-      const response = await app.inject({ method: 'POST', url: '/api/pulse/metrics/fork', payload: { version: 1, context: { connectionId: 'connection', serverUrl: session.serverUrl, siteId: 'site', datasourceLuid: 'datasource' }, snapshotId: inventory.snapshotId, sourceMetricIds: ['source'], timeframe: { key: 'LAST_30_DAYS' }, clauses: [] } });
+      const response = await app.inject({ method: 'POST', url: '/api/pulse/metrics/fork', payload: { version: 1, context, snapshotId: inventory.snapshotId, sourceMetricIds: ['source'], timeframe: { key: 'LAST_30_DAYS' }, clauses: [] } });
       assert.equal(response.statusCode, 200, response.body);
       assert.deepEqual(calls.map(path => path.split('/').at(-1)), ['metrics:getOrCreate']);
       const summary = response.json();
@@ -36,6 +37,17 @@ test('warm Manager create and duplicate use only authoritative writes and immuta
       assert.equal(summary.results[0].metric.isDefault, null);
       assert.equal(summary.inventoryPatch.upserts.length, 1);
       inventory = { ...inventory, snapshotId: summary.inventoryPatch.snapshotId };
+
+      calls.length = 0;
+      const preview = await app.inject({
+        method: 'POST', url: '/api/pulse/registry/delete-preview',
+        payload: { context, snapshotId: inventory.snapshotId, metricIds: ['destination'], definitionIds: [] },
+      });
+      assert.equal(preview.statusCode, 409, preview.body);
+      assert.equal(preview.json().code, 'delete_default_status_unknown');
+      assert.match(preview.json().message, /Refresh metrics/);
+      assert.doesNotMatch(preview.json().message, /definition/i);
+      assert.deepEqual(calls, [], 'Reviewing an unknown default status stays local.');
     }
   } finally { await app.close(); globalThis.fetch = originalFetch; clearSession(); }
 });
