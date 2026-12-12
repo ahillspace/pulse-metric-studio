@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { activeEditor, contextMatches, useAuthor } from "../author/controller";
 import { useConnection } from "../connections/controller";
-import { registryScopeKey, useRegistry } from "../registry/controller";
+import { registryResultsFor, registryScopeKey, useRegistry } from "../registry/controller";
 import { metricIsFollowed } from "../follow-state";
 import {
   reconcileMetricSelection,
@@ -54,7 +54,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
     inventory: state.inventory, followState: state.followState,
     pendingProviderOperations: state.pendingProviderOperations, loading: state.loading, followLoading: state.followLoading, error: state.error,
     cooldown: state.cooldown, pollCooldown: state.pollCooldown, job: state.job, cancelJob: state.cancelJob,
-    busy: state.busy, results: state.results, createdMetricIds: state.createdMetricIds,
+    busy: state.busy, results: registryResultsFor(state, context, session), createdMetricIds: state.createdMetricIds,
     deletePlan: state.deletePlan, deleteLoading: state.deleteLoading,
     deleteError: state.deleteError, deleteOverridable: state.deleteOverridable,
     mutationAvailable: state.mutationAvailable, refresh: state.refresh, fork: state.fork,
@@ -270,7 +270,7 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
           <RegistryResultsModal
             cooldown={registry.cooldown}
             results={registry.results}
-            onDismiss={registry.dismissResults}
+            onDismiss={() => registry.dismissResults(context)}
           />
         )}
       </section>

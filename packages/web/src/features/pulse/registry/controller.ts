@@ -27,6 +27,8 @@ import {
 import { errorMessage } from "../shell/notifications";
 import { sessionOwnerKey, type SessionOwner } from "../shell/session-events";
 
+type RegistryReceipt = RegistryActionResults & { terminated?: boolean };
+
 interface RegistryState {
   context: PulseDraftContext | null;
   owner: SessionOwner | null;
@@ -42,7 +44,8 @@ interface RegistryState {
   error: string | null;
   busy: "fork" | "delete" | "follow" | "unfollow" | null;
   results: RegistryActionResults | null;
-  outcomes: Record<string, RegistryActionResults>;
+  outcomes: Record<string, RegistryReceipt>;
+  disconnectedOwner: SessionOwner | null;
   createdMetricIds: string[];
   cooldown: { retryAt: number; remainingSeconds: number } | null;
   pollCooldown(): Promise<void>;
@@ -78,7 +81,7 @@ interface RegistryState {
   reviewDeleteAnyway: () => Promise<void>;
   cancelDelete: () => void;
   executeDelete: () => Promise<void>;
-  dismissResults: () => void;
+  dismissResults: (context?: PulseDraftContext) => void;
   follow: (
     kind: "follow" | "unfollow",
     operations: PulseFollowOperation[],
@@ -115,9 +118,18 @@ export interface RegistryJob {
   stopReason: PulseMutationJobStatus["stopReason"];
 }
 function key(context: PulseDraftContext | null, owner: SessionOwner | null = null): string {
-  return context ? JSON.stringify([context.connectionId, context.serverUrl, context.siteId, context.datasourceLuid, sessionOwnerKey(owner)]) : "null";
+  return context ? JSON.stringify([context.connectionId, context.serverUrl, context.siteId, context.datasourceLuid, sessionOwnerKey(owner)]) : sessionOwnerKey(owner);
 }
 export { key as registryScopeKey };
+
+export function registryResultsFor(state: RegistryState, context: PulseDraftContext | null, owner: SessionOwner | null) {
+  if (!context) return null;
+  if (owner) return key(context, owner) === key(state.context, state.owner) ? state.results : null;
+  // Disconnected drafts can still be switched. Only the last session's terminated
+  // receipts are available, without restoring its inventory or mutation authority.
+  const receipt = state.disconnectedOwner && state.outcomes[key(context, state.disconnectedOwner)];
+  return receipt?.terminated ? receipt : null;
+}
 
 export function createRegistryController(
   transport: RegistryApi = registryApi,
@@ -279,7 +291,7 @@ export function createRegistryController(
     };
     const record = (
       scope: ReturnType<typeof capture>,
-      results: RegistryActionResults,
+      results: RegistryReceipt,
     ) =>
       set((state) => ({
         outcomes: { ...state.outcomes, [scope.key]: results },
@@ -484,6 +496,7 @@ export function createRegistryController(
       busy: null,
       results: null,
       outcomes: {},
+      disconnectedOwner: null,
       cooldown: null,
       job: null,
       async cancelJob() {
@@ -525,6 +538,7 @@ export function createRegistryController(
         set({
           context,
           owner: owner ? { ...owner } : null,
+          disconnectedOwner: !context && !owner ? get().owner : null,
           datasourceName,
           inventory: saved?.inventory ?? null,
           followState: saved?.followState ?? null,
@@ -666,6 +680,7 @@ export function createRegistryController(
             }));
           record(scope, {
             kind: "fork",
+            terminated: summary.terminated,
             title: "Variant results",
             summary: summary.error ?? (job.stopReason ? stoppedMessage(job.stopReason, "variants") : undefined),
             finishedAt: Date.now(),
@@ -942,9 +957,10 @@ export function createRegistryController(
           if (current(scope)) set({ busy: null });
         }
       },
-      dismissResults() {
+      dismissResults(context) {
+        const { disconnectedOwner } = get();
         const outcomes = { ...get().outcomes };
-        delete outcomes[activeKey()];
+        delete outcomes[context && disconnectedOwner ? key(context, disconnectedOwner) : activeKey()];
         set({ results: null, outcomes });
       },
       async follow(kind, operations, metrics, targets) {
@@ -965,6 +981,7 @@ export function createRegistryController(
         };
         const results: Awaited<ReturnType<RegistryApi["follow"]>>["results"] =
           [];
+        let terminated = false;
         let sentCount = 0;
         let activeBatchStart = 0;
         let failure: string | undefined;
@@ -992,6 +1009,7 @@ export function createRegistryController(
             for (const result of response.results) captureThrottle(scope, result.throttle);
             results.push(...response.results);
             if (response.terminated || response.stopped || response.throttle) {
+              terminated = response.terminated === true;
               failure = job.stopReason ? stoppedMessage(job.stopReason, "subscriptions") : response.terminated
                 ? "The Tableau session ended. Remaining subscriptions were not sent."
                 : response.throttle ? "Tableau is limiting requests. Remaining subscriptions were not sent."
@@ -1039,11 +1057,12 @@ export function createRegistryController(
         );
         record(scope, {
           kind,
+          terminated,
           title: kind === "follow" ? "Follow results" : "Unfollow results",
           finishedAt: Date.now(),
           items: reconciled.items,
         });
-        if (sentCount > 0) {
+        if (sentCount > 0 && !terminated) {
           const ids = [...new Set(results.filter(result => result.sent !== false && result.status !== "not_attempted").map(result => result.metricId))];
           supersedeDetails(scope, ids);
           invalidateCounts(scope, ids);

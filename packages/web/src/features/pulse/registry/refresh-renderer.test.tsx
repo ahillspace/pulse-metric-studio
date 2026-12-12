@@ -36,6 +36,64 @@ async function setup(t: import("node:test").TestContext, id = "a") {
   return { mount: async (visible = false) => { await act(async () => { renderer = create(<ExistingMetrics visible={visible} />); }); return renderer!; } };
 }
 
+for (const kind of ["follow", "fork"] as const) test(`Manager keeps terminated ${kind} results inspectable only for the disconnected draft`, async (t) => {
+  const id = `expired-${kind}`;
+  const fixture = await setup(t, id);
+  const clearContext = () => useRegistry.getState().setContext(null, id, null);
+  // Exercise both orders of the shell's context effect and the controller's receipt handling.
+  window.dispatchEvent = (event) => {
+    if (event.type === "pulse-session-expired") {
+      useConnection.getState().expireSession((event as CustomEvent).detail);
+      if (kind === "follow") clearContext();
+    }
+    return true;
+  };
+  const ids = ["confirmed", "uncertain", "unsent"];
+  const receipt = kind === "follow" ? {
+    terminated: true,
+    results: ids.map((metricId, i) => ({ metricId, targetId: "user", targetKind: "USER", ok: i === 0,
+      status: ["followed", "unknown", "not_attempted"][i] })),
+  } : {
+    terminated: true, attempted: 2, created: 1, existing: 0, failed: 1, pendingVisibility: 0,
+    results: ids.map((sourceMetricId, i) => ({ sourceMetricId, requestedSpecification: {},
+      status: i === 0 ? "created" : "failed", creationStatus: ["created", "unknown", "not_attempted"][i] })),
+  };
+  t.mock.method(registryApi, "throttle", async () => ({ throttled: false, retryAt: null, serverTime: Date.now(), reason: null }));
+  t.mock.method(globalThis, "fetch", async () => Response.json(receipt));
+  const renderer = await fixture.mount();
+  await act(async () => {
+    if (kind === "follow") await useRegistry.getState().follow(kind, ids.map(metricId => ({ metricId, target: { id: "user", kind: "USER" } })), [], []);
+    else await useRegistry.getState().fork({ version: 1, sourceMetricIds: ids, clauses: [] }, new Map());
+    if (kind === "fork") clearContext();
+  });
+  assert.equal(useConnection.getState().session, null);
+  assert.equal(useRegistry.getState().inventory, null);
+  const dialogs = () => renderer.root.findAllByProps({ role: "dialog" });
+  assert.equal(dialogs().length, 1);
+  const details = dialogs()[0].findByProps({ className: "result-list" }).findAllByType("li");
+  assert.equal(details.length, 3);
+  assert.ok(details[0].children.includes(kind === "follow" ? "followed" : "created"));
+  assert.ok(details[1].children.includes(kind === "follow" ? "outcome unknown" : "creation outcome unknown"));
+  assert.ok(details[2].children.includes("not sent"));
+  const entry = useAuthor.getState().entries[id];
+  act(() => useAuthor.setState({ entries: { [id]: { ...entry, record: draft("other") } } }));
+  assert.equal(dialogs().length, 0, "another local draft must not inherit the receipt");
+  act(() => useAuthor.setState({ entries: { [id]: entry } }));
+  assert.equal(dialogs().length, 1);
+  if (kind === "follow") {
+    act(() => dialogs()[0].findAllByType("button").find(button => button.children.includes("Done"))!.props.onClick());
+    assert.equal(dialogs().length, 0);
+    assert.equal(Object.keys(useRegistry.getState().outcomes).length, 0);
+  } else {
+    const replacement = { ...session, userId: "another-user", sessionGeneration: 2 };
+    act(() => useConnection.setState({ session: replacement }));
+    assert.equal(dialogs().length, 0, "replacement session hides the receipt before the shell effect");
+    act(() => useRegistry.getState().setContext(null, id, replacement));
+    act(() => { useConnection.setState({ session: null }); clearContext(); });
+    assert.equal(dialogs().length, 0, "disconnecting the replacement cannot restore the previous owner's receipt");
+  }
+});
+
 test("Manager shows continuation only while the unresolved metric is expanded", async (t) => {
   const fixture = await setup(t, "follow-demand");
   const followState = unavailableFollowState(["metric"], "Fixture page budget exhausted");
