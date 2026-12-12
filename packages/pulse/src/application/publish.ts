@@ -315,15 +315,19 @@ export class PulsePublishService {
           );
         } catch (error) {
           item.diagnostic = diagnostic(error, 'publish', session);
-          // A local cooldown can refuse a later write without sending it to Tableau.
-          if (error instanceof TableauError && [400, 401, 403, 422, 429].includes(error.status))
-            item.creationStatus = error.sent === false ? "not_attempted" : "not_created";
+          if (error instanceof TableauError && error.sent === false)
+            item.creationStatus = "not_attempted";
+          else if (error instanceof TableauError && [400, 401, 403, 422, 429].includes(error.status))
+            item.creationStatus = "not_created";
           this.repository.saveItem(request.commandId, item);
           if (error instanceof TableauError && error.kind === "auth") {
             authenticationFailed = true;
             break;
           }
           continue;
+        } finally {
+          // Both a lost response and a successful create awaiting its ID check can change inventory.
+          if (item.creationStatus === "unknown") invalidatePulseDefinitionInventory(session);
         }
         if (!created.definitionId) {
           item.diagnostic = {
@@ -339,7 +343,6 @@ export class PulsePublishService {
         item.undoStatus = "pending";
         // A persistence exception leaves the loop immediately, before optional remote effects.
         this.repository.saveItem(request.commandId, item);
-        invalidatePulseDefinitionInventory(session);
         try {
           assertOwner();
           item.metricId = await this.dependencies.resolve(

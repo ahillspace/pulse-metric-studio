@@ -176,6 +176,42 @@ test('a new authenticated generation invalidates the reviewed self publication f
   } finally { await run.app.close(); }
 });
 
+for (const result of ['lost response', 'missing definition ID', 'rejection'] as const) {
+  test(`ordinary inventory reflects possible creation after a publication with a ${result}`, async () => {
+    const run = await fixture('none');
+    const datasourceLuid = run.draft.context.datasourceLuid;
+    const definition = { metadata: { id: 'remote-definition' }, specification: { datasource: { id: datasourceLuid } } };
+    const inventory = async () => {
+      const response = await run.app.inject(`/api/pulse/existing-metrics?datasourceLuid=${datasourceLuid}`);
+      assert.equal(response.statusCode, 200, response.body);
+      return response.json().definitions.map((item: { definitionId: string }) => item.definitionId);
+    };
+    let writes = 0;
+    let reads = 0;
+    globalThis.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith('/metrics')) return Response.json({ metrics: [] });
+      assert.ok(path.endsWith('/definitions'));
+      if (init?.method === 'POST') {
+        writes++;
+        if (result === 'lost response') throw new Error('Connection lost after creation');
+        return Response.json({}, { status: result === 'rejection' ? 403 : 200 });
+      }
+      reads++;
+      return Response.json({ definitions: writes && result !== 'rejection' ? [definition] : [] });
+    };
+    try {
+      assert.deepEqual(await inventory(), []);
+      const response = await run.publish();
+      assert.equal(response.statusCode, 200, response.body);
+      assert.equal(response.json().items[0].creationStatus, result === 'rejection' ? 'not_created' : 'unknown');
+      assert.deepEqual(await inventory(), result === 'rejection' ? [] : ['remote-definition']);
+      assert.equal(reads, result === 'rejection' ? 1 : 2);
+      assert.equal(writes, 1);
+    } finally { await run.app.close(); }
+  });
+}
+
 // Longer than the publication request deadlines, so a second write is refused before dispatch.
 const limited = () => Response.json({ error: 'Limited' }, { status: 429, headers: { 'Retry-After': '180' } });
 
