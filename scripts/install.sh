@@ -184,7 +184,8 @@ main() {
         exit 0
     fi
 
-    work_dir=$(mktemp -d "${TMPDIR:-/tmp}/pulse-metric-studio-install.XXXXXX")
+    work_dir=$(mktemp -d "${TMPDIR:-/tmp}/pulse-metric-studio-install.XXXXXX") \
+        || fail 'Could not create a temporary directory for the installer.'
     mount_dir="${work_dir}/mount"
     cleanup() {
         if [ -d "$mount_dir" ]; then
@@ -213,7 +214,7 @@ main() {
     verify_checksum "$dmg_path"
     info 'Checksum verified.'
 
-    mkdir -p "$mount_dir"
+    mkdir -p "$mount_dir" || fail "Could not create a mount point for ${dmg_name}."
     hdiutil attach "$dmg_path" -nobrowse -readonly -noautoopen -mountpoint "$mount_dir" -quiet \
         || fail "Could not open ${dmg_name}."
     [ -d "${mount_dir}/${app_name}" ] || fail "${dmg_name} does not contain ${app_name}."

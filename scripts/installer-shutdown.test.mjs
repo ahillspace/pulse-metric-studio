@@ -32,6 +32,16 @@ sleep() { waits=$((waits + 1)); record wait; }
 pkill() { record force-stop; running=0; }
 open() { record launch; }
 xattr() { :; }
+mktemp() {
+    if [ "$TEST_FAILURE" = mktemp ]; then echo 'mock mktemp failure' >&2; return 1; fi
+    command mktemp "$@"
+}
+mkdir() {
+    case "$TEST_FAILURE:$*" in
+        mount:*/mount) echo 'mock mount failure' >&2; return 1 ;;
+    esac
+    command mkdir "$@"
+}
 curl() {
     case "$*" in
         *url_effective*) echo https://example.invalid/releases/tag/v1.2.3 ;;
@@ -189,6 +199,7 @@ function runInstaller(platform, action, close, update = false, custom = false, u
       updateError: fs.existsSync(path.join(data, 'update-error')) ? fs.readFileSync(path.join(data, 'update-error'), 'utf8') : null,
       durable: fs.readFileSync(path.join(data, 'durable-state'), 'utf8'),
       staged: fs.readdirSync(path.dirname(app)).filter((name) => name.startsWith('.Pulse Metric Studio.app.')),
+      downloads: fs.readdirSync(temporary).filter((name) => name.startsWith('pulse-metric-studio-install.')),
     };
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });
@@ -281,6 +292,24 @@ test('Windows custom installation can uninstall and update from its actual direc
   assert.equal(update.version, 'new');
   assert.ok(update.events.includes('launch-custom'));
 });
+
+for (const [failure, diagnostic] of [['mktemp', /temporary directory/i], ['mount', /mount point/i]]) {
+  for (const update of [false, true]) {
+    test(`macOS ${update ? 'update' : 'install'} handles ${failure} failure before replacement`, { skip: !shell }, () => {
+      const result = runInstaller('macOS', 'install', 'closed', update, false, '', false, false, failure);
+      assert.equal(result.status, 1, result.output);
+      assert.match(result.output, new RegExp(`mock ${failure} failure`));
+      if (update) assert.match(result.updateError ?? '', diagnostic);
+      else assert.equal(result.updateError, null);
+      assert.deepEqual(result.events, update ? ['launch'] : []);
+      assert.match(result.output, diagnostic);
+      assert.equal(result.version, 'old');
+      assert.equal(result.channel, true);
+      assert.equal(result.durable, 'preserve');
+      assert.deepEqual(result.downloads, []);
+    });
+  }
+}
 
 test('macOS uninstall leaves a different installation running with its update channel', { skip: !shell }, () => {
   const result = runInstaller('macOS', 'uninstall', 'success', false, true);
