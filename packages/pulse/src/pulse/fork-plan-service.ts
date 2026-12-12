@@ -634,23 +634,20 @@ function matchesDestinationIdentity(
     && matches(source.definitionId, metric.definition_id, metric.specification_reference?.definition_id, metric.definition?.metadata?.id)
     && matches(siteId, metric.site_id, metric.site?.id)
     && [metric.specification, metric.metric_specification].every(specification =>
-      (!isRecord(specification?.datasource) || matches(source.datasourceLuid, specification.datasource.id))
-      && matchesMeasurementPeriod(requestedPeriod, specification?.measurement_period));
+      !isRecord(specification?.datasource) || matches(source.datasourceLuid, specification.datasource.id))
+    && measurementPeriodsAgree(requestedPeriod, metric.specification?.measurement_period, metric.metric_specification?.measurement_period);
 }
 
-// Tableau may normalize filters and omit display fields. Compare explicit period coordinates independently.
-function matchesMeasurementPeriod(requested: unknown, returned: unknown): boolean {
-  if (!isRecord(requested) || returned === undefined) return true;
-  if (!isRecord(returned)) return false;
-  const agrees = (expected: unknown, actual: unknown) => expected === undefined || actual === undefined || expected === actual;
-  if (!agrees(requested.granularity, returned.granularity) || !agrees(requested.range, returned.range)) return false;
-  const configured = requested.last_x_period ?? requested.last_x_periods;
-  if (requested.range !== RANGES.BY_CONFIG || !isRecord(configured)) return true;
-  return [returned.last_x_period, returned.last_x_periods].every(period =>
-    period === undefined || (isRecord(period)
-      && agrees(configured.period, period.period)
-      && agrees(configured.period_type, period.period_type)
-      && agrees(configured.include_current_period, period.include_current_period)));
+// An inherited period can be incomplete, so check supplied values across all three sources.
+function measurementPeriodsAgree(...supplied: unknown[]): boolean {
+  const periods = supplied.filter(period => period !== undefined);
+  if (!periods.every(isRecord)) return false;
+  const agree = (records: Record<string, unknown>[], fields: string[]) => fields.every(field =>
+    new Set(records.map(record => record[field]).filter(value => value !== undefined)).size <= 1);
+  if (!agree(periods, ['granularity', 'range'])) return false;
+  if (periods.some(period => period.range !== undefined && period.range !== RANGES.BY_CONFIG)) return true;
+  const configured = periods.flatMap(period => [period.last_x_period, period.last_x_periods]).filter(value => value !== undefined);
+  return configured.every(isRecord) && agree(configured, ['period', 'period_type', 'include_current_period']);
 }
 
 function confirmedCreationRejection(error: unknown): boolean {

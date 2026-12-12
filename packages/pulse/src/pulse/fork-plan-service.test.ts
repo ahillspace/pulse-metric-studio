@@ -392,23 +392,37 @@ test('conflicting provider periods cannot enter inventory while normalized filte
   const definition = await dependencies().getDefinition(session, 'definition-1');
   const region = { field: 'Region', operator: 'OPERATOR_EQUAL', include_null: false, categorical_values: [{ string_value: 'West' }] };
   const source = { id: 'source', definition_id: 'definition-1', is_default: false, specification: { filters: [region] } };
+  const partial = { ...source, id: 'partial', specification: { filters: [region], measurement_period: { range: 'RANGE_LAST_COMPLETE' } } };
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async input => {
     const pathname = new URL(String(input)).pathname;
     if (pathname.endsWith('/definitions')) return Response.json({ definitions: [definition] });
     assert.ok(pathname.endsWith('/definitions/definition-1/metrics'), pathname);
-    return Response.json({ metrics: [source] });
+    return Response.json({ metrics: [source, partial] });
   };
   try {
     const inventory = await loadPulseInventory(session, context.datasourceLuid, { refresh: true });
     const request = { version: 1, context, snapshotId: inventory.snapshotId, sourceMetricIds: ['source'], clauses: [] };
-    const fork = (key: string, fields: Record<string, unknown>) => new PulseForkPlanService(dependencies({
+    const fork = (key: string | undefined, fields: Record<string, unknown>, sourceId = 'source') => new PulseForkPlanService(dependencies({
       getOrCreate: async () => ({
         created: true, metricId: 'destination', raw: { metric: { id: 'destination', is_default: false, ...fields } },
       }),
-    })).forkMetrics(session, { ...request, timeframe: { key } });
+    })).forkMetrics(session, key ? { ...request, timeframe: { key } } : {
+      ...request, sourceMetricIds: [sourceId],
+      clauses: [{ fieldId: 'field-region', selection: { mode: 'VALUES', values: ['East'] } }],
+    });
     const lastMonth = { granularity: 'GRANULARITY_BY_MONTH', range: 'RANGE_LAST_COMPLETE' };
+    const conflicting = {
+      specification: { measurement_period: lastMonth },
+      metric_specification: { measurement_period: { ...lastMonth, granularity: 'GRANULARITY_BY_WEEK' } },
+    };
     for (const result of [
+      await fork(undefined, conflicting),
+      await fork(undefined, conflicting, 'partial'),
+      await fork(undefined, {
+        specification: { measurement_period: { range: 'RANGE_BY_CONFIG', last_x_period: { period: 7 } } },
+        metric_specification: { measurement_period: { last_x_periods: { period: 30 } } },
+      }),
       await fork('LAST_MONTH', { specification: { measurement_period: { granularity: 'GRANULARITY_BY_YEAR', range: 'RANGE_CURRENT_PARTIAL' } } }),
       await fork('LAST_MONTH', { specification: { measurement_period: { granularity: 'GRANULARITY_BY_WEEK' } } }),
       await fork('LAST_MONTH', { specification: { measurement_period: lastMonth }, metric_specification: { measurement_period: { range: 'RANGE_CURRENT_PARTIAL' } } }),
@@ -421,6 +435,11 @@ test('conflicting provider periods cannot enter inventory while normalized filte
       assert.equal(result.inventoryPatch?.upserts.length ?? 0, 0);
       assert.equal(result.results[0]?.reconciliationStatus, 'failed');
     }
+    const enriched = await fork(undefined, {
+      specification: { measurement_period: { range: 'RANGE_LAST_COMPLETE' } },
+      metric_specification: { measurement_period: { granularity: 'GRANULARITY_BY_MONTH' } },
+    });
+    assert.equal(enriched.inventoryPatch?.upserts.length, 1);
     const normalized = await fork('LAST_MONTH', { specification: {
       measurement_period: lastMonth,
       filters: [{ ...region, categorical_values: [{ string_value: 'West', bool_value: false }] }],
