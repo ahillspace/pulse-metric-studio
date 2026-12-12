@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { act, create } from 'react-test-renderer';
 import type { UpdateEvents } from '../../../desktop-updates';
+import { Modal } from '../components/ui';
 import { UpdateButton, UpdateDialog, UpdateNotice } from './UpdateNotice';
 
 const status = { currentVersion: '0.1.2', availableVersion: '0.1.3', lastError: null };
@@ -16,6 +18,76 @@ test('the rail button names the version it installs', () => {
   const html = renderToStaticMarkup(<UpdateButton version="0.1.3" onClick={() => {}} />);
   assert.match(html, /<span>Update to 0\.1\.3<\/span>/);
   assert.match(html, /aria-label="Update Pulse Metric Studio to version 0.1.3"/);
+});
+
+test('a new version waits for the variant dialog to close before taking focus or handling Escape', async (t) => {
+  let view!: ReturnType<typeof create>;
+  let emit!: Parameters<UpdateEvents['listen']>[0];
+  const events: UpdateEvents = {
+    native: () => true,
+    listen: async (next) => { emit = next; return () => {}; },
+    status: async () => ({ ...status, availableVersion: null }),
+    apply: async () => assert.fail('the update must be explicitly requested'),
+  };
+  const observers = new Set<() => void>();
+  const timers: (() => void)[] = [];
+  const doc = Object.assign(new EventTarget(), {
+    activeElement: null as object | null,
+    querySelector: () => view.root.findAllByProps({ role: 'dialog' })[0] ?? null,
+  });
+  class Dialog {
+    querySelector() { return null; }
+    focus() { doc.activeElement = this; }
+  }
+  const globals = {
+    document: doc, HTMLElement: Dialog,
+    window: { setTimeout: (callback: () => void) => timers.push(callback) },
+    MutationObserver: class {
+      constructor(private callback: () => void) {}
+      observe() { observers.add(this.callback); }
+      disconnect() { observers.delete(this.callback); }
+    },
+  };
+  t.after(() => { if (view) act(() => view.unmount()); });
+  for (const [key, value] of Object.entries(globals)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, key, original);
+      else Reflect.deleteProperty(globalThis, key);
+    });
+  }
+  function Workspace() {
+    const [editing, setEditing] = React.useState(true);
+    return <>
+      <UpdateNotice events={events} />
+      {editing && <Modal title="Create variants" className="pulse-variant-dialog" onClose={() => setEditing(false)}>Timeframe</Modal>}
+    </>;
+  }
+  const flush = () => {
+    act(() => observers.forEach((notify) => notify()));
+    timers.splice(0).forEach((run) => run());
+  };
+  const escape = () => act(() => { doc.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' })); });
+  await act(async () => { view = create(<Workspace />, { createNodeMock: () => new Dialog() }); });
+  flush();
+  const variantFocus = doc.activeElement;
+  assert.ok(variantFocus);
+
+  act(() => emit(status));
+  flush();
+  assert.equal(doc.activeElement, variantFocus, 'an update behind the variant editor must not take focus');
+  assert.equal(view.root.findByType(Modal).props.title, 'Create variants');
+  escape();
+  flush();
+  assert.equal(view.root.findByType(Modal).props.title, 'Update available');
+  assert.notEqual(doc.activeElement, variantFocus);
+  assert.equal(observers.size, 0);
+  escape();
+  act(() => emit({ ...status }));
+  flush();
+  assert.equal(view.root.findAllByType(Modal).length, 0);
+  assert.equal(view.root.findByType(UpdateButton).props.version, status.availableVersion);
 });
 
 test('the prompt explains the update and reports why the last one did not finish', () => {

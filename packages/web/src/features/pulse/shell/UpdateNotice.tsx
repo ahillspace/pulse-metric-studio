@@ -12,9 +12,20 @@ export function UpdateNotice({ events = nativeUpdates }: { events?: UpdateEvents
   useEffect(() => subscribeUpdates(setStatus, events), [events]);
   useEffect(() => {
     if (!shouldPrompt(status, promptedVersion)) return;
-    setPromptedVersion(status!.availableVersion);
-    setOpen(true);
-  }, [status, promptedVersion]);
+    // A background modal would take focus and handle the same Escape as the editor.
+    const promptWhenFree = () => {
+      if (!open && document.querySelector('[role="dialog"]:not([hidden] *)')) return false;
+      setPromptedVersion(status!.availableVersion);
+      setOpen(true);
+      return true;
+    };
+    if (promptWhenFree()) return;
+    const observer = new MutationObserver(() => {
+      if (promptWhenFree()) observer.disconnect();
+    });
+    observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ["hidden"] });
+    return () => observer.disconnect();
+  }, [status, promptedVersion, open]);
   if (!status?.availableVersion) return null;
 
   const apply = async () => {
