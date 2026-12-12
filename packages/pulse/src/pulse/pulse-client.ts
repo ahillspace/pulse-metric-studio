@@ -191,16 +191,16 @@ export async function resolveDefaultMetricId(
     if (i > 0) await sleep(1200 * i);
     try {
       const metrics = await listMetricsForDefinition(session, definitionId);
-      // A healthy empty read establishes propagation delay rather than failed access.
+      // A healthy read can show variants before the default has propagated.
       lastFailure = undefined;
       const candidate = metrics.find((metric) => metric.is_default === true)
-        ?? metrics.find((metric) => isMonthToDate(metric.specification))
-        ?? (metrics.length === 1 ? metrics[0] : undefined);
+        ?? metrics.find((metric) => metric.is_default === undefined
+          && (metrics.length === 1 || isMonthToDate(metric.specification)));
       const id = candidate?.id ?? candidate?.metadata?.id ?? null;
-      if (id) {
-        const specification = candidate?.specification
-          ?? (await getPulseMetric(session, id)).specification;
-        if (!isMonthToDate(specification)) {
+      if (candidate && id) {
+        const metric = candidate.specification == null ? await getPulseMetric(session, id) : candidate;
+        if (metric.is_default === false) continue;
+        if (!isMonthToDate(metric.specification)) {
           throw new UnexpectedDefaultMetricError(
             'Tableau created the definition, but its initial metric is not month-to-date. Open it in Pulse to review its timeframe.',
           );

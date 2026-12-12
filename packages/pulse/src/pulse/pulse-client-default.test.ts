@@ -34,6 +34,23 @@ test('publication verifies an identifier-only default through the read API', asy
   assert.equal(urls.length, 2);
 });
 
+test('publication keeps polling when only a non-default month-to-date variant is visible', async () => {
+  const variant = { id: 'variant', is_default: false, specification: monthToDate };
+  let reads = 0;
+  globalThis.fetch = async () => Response.json({
+    metrics: ++reads === 1 ? [variant] : [variant, { id: 'default', is_default: true, specification: monthToDate }],
+  });
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 2), 'default');
+  assert.equal(reads, 2);
+});
+
+test('an identifier-only candidate stays pending when its details identify a variant', async () => {
+  globalThis.fetch = async input => Response.json(String(input).endsWith('/metrics/variant')
+    ? { metric: { id: 'variant', is_default: false, specification: monthToDate } }
+    : { metrics: [{ id: 'variant' }] });
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 1), null);
+});
+
 test('unexpected provider timeframe is reported without creating another metric', async () => {
   globalThis.fetch = async (_input, init) => {
     assert.notEqual(init?.method, 'POST');

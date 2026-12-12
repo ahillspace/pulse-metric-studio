@@ -19,7 +19,7 @@ beforeEach(() => setSession(session, { connectionId: 'connection', patSecret: ''
 afterEach(() => { globalThis.fetch = originalFetch; clearSession(); });
 after(() => { closeDb(); fs.rmSync(directory, { recursive: true, force: true }); });
 
-for (const mode of ['permission', 'malformed', 'transient', 'empty', 'creation-stream-failure'] as const) {
+for (const mode of ['permission', 'malformed', 'transient', 'empty', 'variant', 'creation-stream-failure'] as const) {
   test(`publication durably distinguishes ${mode} default-metric reads without replaying creation`, async () => {
     const datasourceLuid = crypto.randomUUID();
     const field = (id: string, role: 'MEASURE' | 'DIMENSION', dataType: string) => ({ id, name: id, caption: id, label: id, role, dataType, table: null, defaultAggregation: null, formula: null, requiresUserAgg: false });
@@ -36,6 +36,10 @@ for (const mode of ['permission', 'malformed', 'transient', 'empty', 'creation-s
       calls.read++;
       if (mode === 'permission') return Response.json({ error: { code: '403004', summary: 'Permission denied', detail: 'The current credential cannot read this metric.' } }, { status: 403 });
       if (mode === 'transient') return Response.json({ error: { code: '503000', summary: 'Service unavailable', detail: 'The metric service is temporarily unavailable.' } }, { status: 503 });
+      if (mode === 'variant') return Response.json({ metrics: [{
+        id: 'variant', is_default: false,
+        specification: { measurement_period: { granularity: 'GRANULARITY_BY_MONTH', range: 'RANGE_CURRENT_PARTIAL' } },
+      }] });
       return Response.json(mode === 'empty' ? { metrics: [] } : { unexpected: [] });
     };
     const app = Fastify();
@@ -54,12 +58,14 @@ for (const mode of ['permission', 'malformed', 'transient', 'empty', 'creation-s
       const response = await publish();
       assert.equal(response.statusCode, 200, response.body);
       const receipt = response.json();
+      const pending = mode === 'empty' || mode === 'variant';
       const unknownCreation = mode === 'creation-stream-failure';
       assert.equal(receipt.items[0].creationStatus, unknownCreation ? 'unknown' : 'created');
       assert.equal(receipt.items[0].definitionId, unknownCreation ? null : 'created-definition');
-      assert.equal(receipt.items[0].resolutionStatus, unknownCreation ? null : mode === 'empty' ? 'pending' : 'failed');
+      assert.equal(receipt.items[0].resolutionStatus, unknownCreation ? null : pending ? 'pending' : 'failed');
       assert.equal(receipt.follow.subscriptions[0].status, unknownCreation ? 'not_attempted' : 'skipped');
-      if (mode === 'empty') assert.equal(receipt.items[0].diagnostic, null);
+      assert.equal(receipt.items[0].metricId, null);
+      if (pending) assert.equal(receipt.items[0].diagnostic, null);
       else {
         assert.ok(receipt.items[0].diagnostic?.message);
         if (mode !== 'malformed') assert.equal(receipt.items[0].diagnostic.status, mode === 'permission' ? 403 : unknownCreation ? 0 : 503);
