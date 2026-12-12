@@ -153,6 +153,7 @@ An old-owner authentication expiry permits a status check that reconciles the ac
 A newer observed activation or deliberate disconnect cancels that reconciliation.
 Startup and disconnected status retries can restore a saved profile.
 Saved connection actions wait for those requests to finish or fail.
+When saved connection labels match, the list and removal prompt include enough of the saved connection ID to distinguish them.
 Checks of existing sessions and permissions never sign in with saved credentials.
 Deleting another saved connection checks the active session without signing back in to a disconnected site.
 Confirmed removal clears the matching session before the saved list and status refresh.
@@ -421,6 +422,7 @@ Deletion submits the exact selection, snapshot identifier, and reviewed plan fin
 Execution validates those cached inputs and sends only DELETE requests, without checking concurrent external edits.
 Deleting a definition sends one definition DELETE; Tableau removes its metrics and subscriptions.
 Selected child metrics covered by that definition do not receive individual DELETE requests.
+If the inventory cannot establish whether a selected metric is the default, individual deletion stays blocked and the error asks for an inventory refresh.
 Individual metric DELETEs run in sequential groups of up to five; definition DELETEs remain serial.
 Every request in a group, including its bounded transport retries, settles before the next group starts.
 Confirmed deletions produce a cloned backend snapshot and a versioned inventory receipt without changing earlier review evidence.
@@ -484,6 +486,8 @@ Its HTTP 207 receipt distinguishes submitted unknown targets from later unsent t
 A direct authentication rejection of the mutation retains its definitive failure outcome.
 See the [Pulse API reference](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_pulse.htm) for the supported subscription endpoint.
 Deletion review uses names and metric identities from the immutable inventory snapshot without changing reviewed IDs or fingerprints.
+Selection and deletion review distinguish same-named metrics under one definition by timeframe and filter summary, adding metric IDs when those labels still match.
+Review uses these extra details only when the inventory snapshot, definition and name match the plan.
 Follower counts come from the Manager's cached follow state; unavailable counts remain unknown.
 Deletion review does not fetch follower identities or refresh counts.
 Completed deletion outcomes use one results dialog; admission errors remain in the review dialog.

@@ -199,7 +199,9 @@ Handled installer failures write an error record and attempt to reopen the insta
 The app can display the recorded failure even if the next release check is offline.
 Process or operating-system failures can prevent recovery; inspect the update log and restart manually.
 
-The macOS helper stages the replacement beside the old app and restores the old path when the final move fails.
+The macOS helper stages the replacement beside the old app and tries to restore the old app if the final move fails.
+If restoration also fails, the error identifies the retained backup.
+After a successful replacement, a failure to remove the old bundle produces a warning and the helper continues with channel recording and relaunch.
 Windows delegates installation and its failure handling to NSIS.
 The native Windows updater supplies the running installation directory to its helper.
 Standalone Windows helper operations resolve a registered installation or accept an explicitly selected existing directory.
