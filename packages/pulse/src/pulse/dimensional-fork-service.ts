@@ -8,20 +8,17 @@ import {
   DIMENSION_VALUE_FETCH_CEILING,
   compareCanonicalStrings,
   type CatalogField,
-  type DatasourceCatalog,
   type DimensionMemberCount,
   type DimensionValuePage,
   type FilterDimensionField,
 } from '@pulse-metric-studio/shared';
 import crypto from 'node:crypto';
-import { defaultSourceNamespace, resolveSourceContext, resolveSourceCatalog, type SourceContextInput } from './source-context.js';
+import { defaultSourceNamespace, resolveSourceContext, resolveSourceCatalog, type ResolvedSource, type SourceDependencies, type SourceContextInput } from './source-context.js';
 import {
   getPulseDefinition,
   getPulseMetric,
   queryPulseDimensionDistinctCount,
   queryPulseDimensionValues,
-  type PulseDefinition,
-  type PulseExactMetric,
 } from './pulse-client.js';
 import { vdsCatalogFailureMessage } from './operation-errors.js';
 
@@ -31,7 +28,6 @@ import { vdsCatalogFailureMessage } from './operation-errors.js';
  * while anything larger reports `truncated`.
  */
 const FETCH_ALL_ROW_LIMIT = DIMENSIONAL_FORK_LIMITS.valueModeThreshold + 1;
-const PROVIDER_CONCURRENCY = 5;
 
 export class PulseDimensionalForkError extends Error {
   constructor(
@@ -43,19 +39,7 @@ export class PulseDimensionalForkError extends Error {
   }
 }
 
-export interface PulseDimensionalForkDependencies {
-  getMetric(
-    session: TableauSession,
-    metricId: string,
-  ): Promise<PulseExactMetric>;
-  getDefinition(
-    session: TableauSession,
-    definitionId: string,
-  ): Promise<PulseDefinition>;
-  getCatalog(
-    session: TableauSession,
-    datasourceLuid: string,
-  ): Promise<DatasourceCatalog>;
+export interface PulseDimensionalForkDependencies extends SourceDependencies {
   queryValues(
     session: TableauSession,
     input: {
@@ -80,16 +64,7 @@ const defaultDependencies: PulseDimensionalForkDependencies = {
   queryCount: queryPulseDimensionDistinctCount,
 };
 
-interface ResolvedSource {
-  metricId: string;
-  definitionId: string;
-  datasourceLuid: string;
-  allowedDimensions: Set<string>;
-  specification: Record<string, unknown>;
-}
-
 interface ResolvedContext {
-  sources: ResolvedSource[];
   datasourceLuid: string;
   fields: FilterDimensionField[];
   fieldsById: Map<string, FilterDimensionField>;
@@ -213,8 +188,9 @@ export class PulseDimensionalForkService {
       if (captured.failures.length) throw captured.failures[0]!.error;
       const catalog = await resolveSourceCatalog(session, captured, this.dependencies);
       if (catalog.source !== 'vds') throw new PulseDimensionalForkError(vdsCatalogFailureMessage(catalog), 422);
-      const fields = intersectEligibleFields(catalog.dimensions, captured.sources);
-      return { sources: captured.sources, datasourceLuid: captured.sources[0]!.datasourceLuid, fields, fieldsById: new Map(fields.map(field => [field.id, field])), sourceContextId: captured.id, expiresAt: Math.min(captured.expiresAt, captured.catalogExpiresAt ?? captured.expiresAt) };
+      const eligible = eligibleDimensionFields(catalog.dimensions, captured.sources);
+      const fields = dimensionOptions(eligible);
+      return { datasourceLuid: captured.sources[0]!.datasourceLuid, fields, fieldsById: new Map(fields.map(field => [field.id, field])), sourceContextId: captured.id, expiresAt: Math.min(captured.expiresAt, captured.catalogExpiresAt ?? captured.expiresAt) };
     } catch (error) {
       if (error instanceof Error && error.name === 'Error') throw new PulseDimensionalForkError(error.message, 409);
       throw error;
@@ -297,10 +273,10 @@ function validateSourceMetricIds(values: string[]): string[] {
   return normalized.sort(compareCanonicalStrings);
 }
 
-function intersectEligibleFields(
+export function eligibleDimensionFields(
   fields: CatalogField[],
   sources: ResolvedSource[],
-): FilterDimensionField[] {
+): CatalogField[] {
   const nameCounts = new Map<string, number>();
   for (const field of fields)
     nameCounts.set(field.name, (nameCounts.get(field.name) ?? 0) + 1);
@@ -312,7 +288,11 @@ function intersectEligibleFields(
     .filter((field) => nameCounts.get(field.name) === 1)
     .filter((field) =>
       sources.every((source) => source.allowedDimensions.has(field.name)),
-    )
+    );
+}
+
+function dimensionOptions(fields: CatalogField[]): FilterDimensionField[] {
+  return fields
     .map((field) => ({
       id: field.id,
       name: field.name,

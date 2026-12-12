@@ -18,23 +18,20 @@ import {
   DIMENSIONAL_FORK_LIMITS,
   RANGES,
   resolveTimeframe,
-  type CatalogField,
-  type DatasourceCatalog,
 } from '@pulse-metric-studio/shared';
 import { isRecord, mapWithConcurrency } from '../application/registry-collections.js';
 import { mutationMetadata, latestThrottle } from '../application/mutation-metadata.js';
 import { exactMetricVariant } from '../application/inventory.js';
 import { patchPulseInventory, beginInventoryMutation, endInventoryMutation, resolveInventoryMutationBase } from '../application/inventory-snapshots.js';
-import { defaultSourceNamespace, resolveSourceContext, resolveSourceCatalog, type SourceContext } from './source-context.js';
+import { defaultSourceNamespace, resolveSourceContext, resolveSourceCatalog, type ResolvedSource, type SourceDependencies, type SourceContext } from './source-context.js';
 import { timeframeMeasurementPeriod } from '../domain/variants.js';
 import { pulseOperationErrorMessage, vdsCatalogFailureMessage } from './operation-errors.js';
-import { mergePulseStringFilter } from './dimensional-fork-service.js';
+import { eligibleDimensionFields, mergePulseStringFilter } from './dimensional-fork-service.js';
 import {
   getOrCreatePulseMetric,
   getPulseDefinition,
   getPulseMetric,
   queryPulseDimensionValues,
-  type PulseDefinition,
   type PulseExactMetric,
 } from './pulse-client.js';
 
@@ -50,19 +47,7 @@ type InternalPulseForkPlanSummary = PulseForkPlanSummary & {
   [providerFailureCount]?: number;
 };
 
-export interface PulseForkPlanDependencies {
-  getMetric(
-    session: TableauSession,
-    metricId: string,
-  ): Promise<PulseExactMetric>;
-  getDefinition(
-    session: TableauSession,
-    definitionId: string,
-  ): Promise<PulseDefinition>;
-  getCatalog(
-    session: TableauSession,
-    datasourceLuid: string,
-  ): Promise<DatasourceCatalog>;
+export interface PulseForkPlanDependencies extends SourceDependencies {
   queryValues(
     session: TableauSession,
     input: {
@@ -89,14 +74,6 @@ const defaultDependencies: PulseForkPlanDependencies = {
   queryValues: queryPulseDimensionValues,
   getOrCreate: getOrCreatePulseMetric,
 };
-
-interface ResolvedSource {
-  metricId: string;
-  definitionId: string;
-  datasourceLuid: string;
-  allowedDimensions: Set<string>;
-  specification: Record<string, unknown>;
-}
 
 interface ResolvedClause {
   fieldId: string;
@@ -351,7 +328,8 @@ export class PulseForkPlanService {
         vdsCatalogFailureMessage(catalog),
       );
     }
-    const fieldsById = eligibleFieldsById(catalog.dimensions, sources);
+    const eligible = eligibleDimensionFields(catalog.dimensions, sources);
+    const fieldsById = new Map(eligible.map(field => [field.id, field]));
     const clauses = request.clauses.map((clause): ResolvedClause => {
       const field = fieldsById.get(clause.fieldId);
       if (!field)
@@ -511,28 +489,6 @@ export function forkPlanHttpStatus(
 }
 
 export const pulseForkPlanService = new PulseForkPlanService();
-
-function eligibleFieldsById(
-  fields: CatalogField[],
-  sources: ResolvedSource[],
-): Map<string, CatalogField> {
-  const nameCounts = new Map<string, number>();
-  for (const field of fields)
-    nameCounts.set(field.name, (nameCounts.get(field.name) ?? 0) + 1);
-  return new Map(
-    fields
-      .filter(
-        (field) =>
-          field.role === 'DIMENSION' &&
-          field.dataType.toUpperCase() === 'STRING',
-      )
-      .filter((field) => nameCounts.get(field.name) === 1)
-      .filter((field) =>
-        sources.every((source) => source.allowedDimensions.has(field.name)),
-      )
-      .map((field) => [field.id, field]),
-  );
-}
 
 function failedResult(
   sourceMetricId: string,
