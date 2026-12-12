@@ -334,8 +334,10 @@ export class PulseForkPlanService {
         results.push(outcome);
       }
       const primary = 'result' in outcome ? outcome.result : outcome;
+      // Aliases point to the primary's normalized metric and retain their own requested specification.
+      const { metric: _metric, ...shared } = primary;
       for (const sourceMetricId of planned[index]!.sourceMetricIds.slice(1)) {
-        results.push({ ...structuredClone(primary), sourceMetricId,
+        results.push({ ...structuredClone(shared), sourceMetricId,
           sharedWithSourceMetricId: primary.sourceMetricId,
           ...(primary.creationStatus === 'created' ? { creationStatus: 'existing' as const } : {}),
         });

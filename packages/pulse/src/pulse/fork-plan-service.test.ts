@@ -3,7 +3,7 @@ clearSession,closeDb,config,setSession,
 TableauError,
 type TableauSession
 } from '@pulse-metric-studio/core';
-import { defaultPulseMetric, emptyPulseDocument, type DatasourceCatalog, type PulseDraftRecord } from '@pulse-metric-studio/shared';
+import { defaultPulseMetric, emptyPulseDocument, PulseVariantSummarySchema, type DatasourceCatalog, type PulseDraftRecord } from '@pulse-metric-studio/shared';
 import Fastify from 'fastify';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -525,6 +525,48 @@ test('identical destinations from different sources are created and owned once',
   assert.equal(summary.results[1]?.sharedWithSourceMetricId, 'source-a');
   assert.deepEqual(summary.results.map((result) => result.sourceMetricId), ['source-a', 'source-b']);
   assert.deepEqual(summary.results.map((result) => result.metricId), ['destination', 'destination']);
+});
+
+test('a shared destination with 200 sources and 1,000 SKU values fits the desktop response limit', async () => {
+  const context = { connectionId: 'fixture', serverUrl: session.serverUrl, siteId: session.siteId, datasourceLuid: catalog.datasourceLuid };
+  const values = Array.from({ length: 1000 }, (_, index) => `SKU-${String(index).padStart(6, '0')}`);
+  const metrics = values.slice(0, 200).map(value => ({
+    id: `source-${value}`, definition_id: 'definition', is_default: false,
+    specification: { filters: [{ field: 'SKU', categorical_values: [{ string_value: value }] }] },
+  }));
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async input => {
+    const pathname = new URL(String(input)).pathname;
+    if (pathname.endsWith('/definitions')) return Response.json({ definitions: [{
+      metadata: { id: 'definition' }, specification: { datasource: { id: context.datasourceLuid } },
+      extension_options: { allowed_dimensions: ['SKU'] },
+    }] });
+    assert.ok(pathname.endsWith('/definitions/definition/metrics'), pathname);
+    return Response.json({ metrics });
+  };
+  const app = Fastify();
+  const forkPlanService = new PulseForkPlanService(dependencies({
+    getCatalog: async () => ({ ...catalog, dimensions: [field('sku', 'SKU')] }),
+    queryValues: async () => values,
+  }));
+  registerPulseRoutes(app, { forkPlanService });
+  try {
+    const inventory = await loadPulseInventory(session, context.datasourceLuid, { refresh: true });
+    const response = await app.inject({ method: 'POST', url: '/api/pulse/metrics/fork', payload: {
+      version: 1, context, snapshotId: inventory.snapshotId, sourceMetricIds: metrics.map(metric => metric.id),
+      clauses: [{ fieldId: 'sku', selection: { mode: 'VALUES', exclude: false, values } }],
+    } });
+    assert.equal(response.statusCode, 200);
+    assert.ok(response.rawPayload.length <= 16 * 1024 * 1024, `Receipt was ${response.rawPayload.length} bytes`);
+    const summary = PulseVariantSummarySchema.parse(response.json());
+    assert.equal(summary.created, 1);
+    assert.equal(summary.inventoryPatch?.upserts.length, 1);
+    assert.equal(summary.results.length, metrics.length);
+    const [primary, ...aliases] = summary.results;
+    assert.equal(primary!.metric?.metricId, 'fork-1');
+    assert.ok(aliases.every(result => result.metricId === 'fork-1' && result.sharedWithSourceMetricId === primary!.sourceMetricId));
+    assert.deepEqual(aliases.at(-1)?.requestedSpecification, primary!.requestedSpecification);
+  } finally { await app.close(); globalThis.fetch = originalFetch; }
 });
 
 test('dimension routes read every source from POST bodies and reject invalid input before provider calls', async () => {
