@@ -52,6 +52,7 @@ export interface DraftEditor {
   publishBusy: boolean;
   publishError: string | null;
   publishCommandId: string | null;
+  publicationRecovery?: "hidden" | "checking" | "missing";
   receipt: PulsePublishReceipt | null;
 }
 type AuthorTransport = Pick<
@@ -64,6 +65,7 @@ type AuthorTransport = Pick<
   | "propose"
   | "preview"
   | "publish"
+  | "readReceipt"
 >;
 interface AuthorState {
   drafts: PulseDraftSummary[];
@@ -97,6 +99,7 @@ interface AuthorState {
   clearChat: () => void;
   reviewPublication: () => Promise<void>;
   closePreview: () => void;
+  checkPublication: () => Promise<void>;
   publishReviewed: () => Promise<void>;
   closeReceipt: () => void;
   prepareClose: (mode?: "save" | "discard") => Promise<void>;
@@ -225,6 +228,18 @@ export function createAuthorController(
           "Connect to this draft's Tableau connection and site to continue.",
         );
     };
+    const receivePublication = (id: string, receipt: PulsePublishReceipt) => {
+      // A same-command retry can return the receipt while the original request is still running.
+      if (receipt.publishing) {
+        update(id, {
+          publicationRecovery: undefined,
+          publishError: "Publication is still in progress. Check again later.",
+        });
+        return;
+      }
+      update(id, { receipt, preview: null, publishCommandId: null, publicationRecovery: undefined });
+      onReceipt(receipt);
+    };
     return {
       drafts: [],
       draftTotal: 0,
@@ -286,11 +301,11 @@ export function createAuthorController(
               clearTimeout(timers.get(id));
               await writers.get(id)?.catch(() => {});
             }
-            const beforeRead = get().entries[id];
-            const sequenceBeforeRead = beforeRead?.sequence;
+            const sequenceBeforeRead = get().entries[id]?.sequence;
             const record = await transport.readDraft(id);
             if (request !== navigation) return;
-            if (get().entries[id]?.sequence !== sequenceBeforeRead) {
+            const current = get().entries[id];
+            if (current?.sequence !== sequenceBeforeRead) {
               set({
                 loading: false,
                 error:
@@ -300,11 +315,13 @@ export function createAuthorController(
             }
             proposalRequests.set(id, (proposalRequests.get(id) ?? 0) + 1);
             entry = editor(record);
-            if (beforeRead?.publishCommandId) {
-              entry.preview = beforeRead.preview;
-              entry.previewSequence = beforeRead.previewSequence;
-              entry.publishCommandId = beforeRead.publishCommandId;
-              entry.publishError = beforeRead.publishError;
+            if (current?.publishCommandId) {
+              entry.preview = current.preview;
+              entry.previewSequence = current.previewSequence;
+              entry.publishCommandId = current.publishCommandId;
+              entry.publishError = current.publishError;
+              entry.publishBusy = current.publishBusy;
+              entry.publicationRecovery = current.publicationRecovery;
             }
             set((state) => ({ entries: { ...state.entries, [id]: entry! } }));
             remember(record);
@@ -713,14 +730,13 @@ export function createAuthorController(
       async reviewPublication() {
         if (get().closeStatus !== "open") return;
         const entry = activeEditor(get());
-        if (
-          !entry ||
-          entry.previewBusy ||
-          entry.publishBusy ||
-          entry.publishCommandId
-        )
-          return;
+        if (!entry || entry.previewBusy || entry.publishBusy) return;
         const id = entry.record.id;
+        if (entry.publishCommandId) {
+          if (entry.publicationRecovery === "hidden")
+            update(id, { publicationRecovery: undefined });
+          return;
+        }
         update(id, {
           previewBusy: true,
           publishError: null,
@@ -740,9 +756,38 @@ export function createAuthorController(
         }
       },
       closePreview() {
-        const id = get().activeId;
-        if (id && !get().entries[id]?.publishCommandId)
-          update(id, { preview: null });
+        const entry = activeEditor(get());
+        if (!entry || entry.publishBusy || entry.publicationRecovery === "checking") return;
+        update(entry.record.id, entry.publishCommandId
+          ? { publicationRecovery: "hidden" }
+          : { preview: null });
+      },
+      async checkPublication() {
+        const entry = activeEditor(get());
+        if (
+          get().closeStatus !== "open" ||
+          !entry?.publishCommandId ||
+          entry.publishBusy ||
+          entry.publicationRecovery === "checking"
+        )
+          return;
+        const id = entry.record.id;
+        update(id, { publicationRecovery: "checking", publishError: null });
+        try {
+          const receipt = await transport.readReceipt(entry.publishCommandId);
+          if (receipt.id !== entry.publishCommandId)
+            throw new Error("The receipt belongs to a different publication.");
+          receivePublication(id, receipt);
+        } catch (error) {
+          const missing = error instanceof PulseApiError &&
+            error.status === 404 && error.code === "receipt_not_found";
+          update(id, {
+            publicationRecovery: missing ? "missing" : undefined,
+            publishError: missing
+              ? "No receipt is available yet. Check again later."
+              : errorMessage(error),
+          });
+        }
       },
       async publishReviewed() {
         if (get().closeStatus !== "open") return;
@@ -750,6 +795,8 @@ export function createAuthorController(
         if (
           !entry?.preview ||
           entry.publishBusy ||
+          entry.publicationRecovery === "checking" ||
+          entry.publicationRecovery === "hidden" ||
           (previewIsStale(entry) && !entry.publishCommandId) ||
           entry.preview.issues.length > 0
         )
@@ -759,6 +806,7 @@ export function createAuthorController(
           entry.publishCommandId ?? globalThis.crypto.randomUUID();
         update(id, {
           publishBusy: true,
+          publicationRecovery: undefined,
           publishError: null,
           publishCommandId: commandId,
         });
@@ -774,8 +822,7 @@ export function createAuthorController(
             commandId,
           });
           directoryChanged = receipt.follow.group.status === "created" || receipt.follow.group.status === "unknown";
-          update(id, { receipt, preview: null, publishCommandId: null });
-          onReceipt(receipt);
+          receivePublication(id, receipt);
         } catch (error) {
           directoryChanged = entry.preview.followMode === "group" && (!(error instanceof PulseApiError) || error.status >= 500);
           const message =

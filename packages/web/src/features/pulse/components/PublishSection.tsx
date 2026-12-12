@@ -31,6 +31,9 @@ export function PublishSection({
   const stale = previewIsStale(entry);
   const receipt = latestReceipt ?? entry.receipt;
   const groupUnavailable = entry.document.followMode === "group" && session?.groupCreation?.state !== "allowed";
+  const unconfirmed = Boolean(entry.publishCommandId) && !entry.publishBusy;
+  const checking = entry.publicationRecovery === "checking";
+  const busy = entry.publishBusy || checking;
   return (
     <section
       className="pulse-publication-settings"
@@ -45,23 +48,19 @@ export function PublishSection({
               <button
                 className="btn primary"
                 disabled={
-                  !connected ||
-                  groupUnavailable ||
-                  !hasSelection ||
                   entry.previewBusy ||
-                  entry.publishBusy ||
-                  entry.saveStatus === "conflict" ||
-                  Boolean(entry.publishCommandId)
+                  busy ||
+                  (!unconfirmed && (!connected || groupUnavailable || !hasSelection || entry.saveStatus === "conflict"))
                 }
                 onClick={() => void useAuthor.getState().reviewPublication()}
-                aria-label="Review publication"
+                aria-label={unconfirmed ? "Review unconfirmed publication" : "Review publication"}
                 title={
-                  groupUnavailable ? "Choose Follow me or No follow, or verify group creation permission." : !hasSelection
+                  unconfirmed ? undefined : groupUnavailable ? "Choose Follow me or No follow, or verify group creation permission." : !hasSelection
                     ? "Select at least one metric and one slicer to publish."
                     : undefined
                 }
               >
-                <BusyLabel busy={entry.previewBusy} idle="Publish" active="Preparing..." />
+                <BusyLabel busy={entry.previewBusy} idle={unconfirmed ? "Review submission" : "Publish"} active="Preparing..." />
               </button>,
               document.getElementById("pulse-header-actions")!,
             )}
@@ -83,17 +82,17 @@ export function PublishSection({
           />
         )}
       </div>
-      {preview && visible && (
+      {preview && visible && entry.publicationRecovery !== "hidden" && (
         <Modal
-          title="Review publication"
+          title={unconfirmed ? "Unconfirmed publication" : "Review publication"}
           onClose={
-            entry.publishBusy || entry.publishCommandId
+            busy
               ? undefined
               : () => useAuthor.getState().closePreview()
           }
           actions={
             <>
-              {!entry.publishCommandId && (
+              {!unconfirmed && (
                 <button
                   className="btn"
                   disabled={entry.publishBusy}
@@ -102,27 +101,32 @@ export function PublishSection({
                   Cancel
                 </button>
               )}
-              <button
-                className="btn primary"
-                disabled={
-                  (!connected && !entry.publishCommandId) ||
-                  (!entry.publishCommandId && groupUnavailable) ||
-                  entry.publishBusy ||
-                  (stale && !entry.publishCommandId) ||
-                  preview.issues.length > 0 ||
-                  preview.metrics.length === 0
-                }
-                onClick={() => void useAuthor.getState().publishReviewed()}
-                aria-label={
-                  entry.publishCommandId
-                    ? "Check publication result"
-                    : "Publish reviewed draft"
-                }
-              >
-                <BusyLabel busy={entry.publishBusy} idle={entry.publishCommandId
-                    ? "Check publication result"
-                    : "Publish metrics"} active="Publishing..." />
-              </button>
+              {(!unconfirmed || entry.publicationRecovery === "missing") && (
+                <button
+                  className={unconfirmed ? "btn" : "btn primary"}
+                  disabled={
+                    !connected ||
+                    entry.publishBusy ||
+                    (!unconfirmed && (groupUnavailable || stale)) ||
+                    preview.issues.length > 0 ||
+                    preview.metrics.length === 0
+                  }
+                  onClick={() => void useAuthor.getState().publishReviewed()}
+                  aria-label={unconfirmed ? "Retry publication" : "Publish reviewed draft"}
+                >
+                  <BusyLabel busy={entry.publishBusy} idle={unconfirmed ? "Retry publication" : "Publish metrics"} active="Publishing..." />
+                </button>
+              )}
+              {unconfirmed && (
+                <button
+                  className="btn primary"
+                  disabled={checking}
+                  aria-label="Check publication result"
+                  onClick={() => void useAuthor.getState().checkPublication()}
+                >
+                  <BusyLabel busy={checking} idle="Check publication result" active="Checking..." />
+                </button>
+              )}
             </>
           }
         >
@@ -133,7 +137,7 @@ export function PublishSection({
             {new URL(preview.context.serverUrl).hostname}
           </p>
           <p>
-            This creates {preview.metrics.length} metric{" "}
+            {unconfirmed ? "The submission requested" : "This creates"} {preview.metrics.length} metric{" "}
             {preview.metrics.length === 1 ? "definition" : "definitions"} in
             Tableau Pulse.
           </p>
@@ -173,7 +177,7 @@ export function PublishSection({
               {preview.digestAudience ? ` for ${preview.digestAudience}` : ""}.
             </p>
           )}
-          {preview.followMode === "group" && groupUnavailable && <p className="warning-banner" role="alert">
+          {preview.followMode === "group" && groupUnavailable && !unconfirmed && <p className="warning-banner" role="alert">
             {session?.groupCreation?.message ?? "Group creation permission is not verified."} Close this review and choose Follow me or No follow, or verify group creation permission.
           </p>}
           {preview.followMode === "self" && <p>Follow these metrics as {preview.selfRecipient?.name ?? "the publishing Tableau account"}.
@@ -199,6 +203,10 @@ export function PublishSection({
           {entry.publishError && (
             <p className="warning-banner" role="alert">
               {entry.publishError}
+              {entry.publicationRecovery === "missing" && (
+                <> Retrying can create these definitions in Tableau using the original review.
+                  {!connected && " Reconnect to retry."}</>
+              )}
             </p>
           )}
           {entry.publishBusy && (

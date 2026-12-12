@@ -97,6 +97,7 @@ function fixture(
       issues: [],
     }),
     publish: async () => receipt(),
+    readReceipt: async (id: string) => receipt(id),
     ...overrides,
   };
   const store = createAuthorController(
@@ -698,6 +699,41 @@ test("saved revision is reviewed and local edits invalidate publication", async 
   assert.equal(previewIsStale(activeEditor(store.getState())!), true);
   await store.getState().publishReviewed();
   assert.equal(published, 0);
+});
+
+test("checking a receipt keeps an unresolved command until its result is available, even offline", async (t) => {
+  let connected: typeof session | null = session;
+  let writes = 0;
+  const reads: string[] = [];
+  const { store } = fixture({
+    publish: async () => { writes++; throw new Error("Lost response"); },
+    readReceipt: async (id: string) => {
+      reads.push(id);
+      if (reads.length === 1) throw new Error("Read failed");
+      if (reads.length === 2) return { ...receipt(id), publishing: true, finishedAt: null };
+      return receipt(id);
+    },
+  }, () => connected);
+  t.after(() => store.getState().dispose());
+  await store.getState().openDraft("a");
+  await store.getState().reviewPublication();
+  await store.getState().publishReviewed();
+  const commandId = activeEditor(store.getState())!.publishCommandId;
+  assert.ok(commandId);
+  connected = null;
+  for (const message of [/Read failed/, /in progress/]) {
+    await store.getState().checkPublication();
+    const entry = activeEditor(store.getState())!;
+    assert.equal(entry.publishCommandId, commandId);
+    assert.match(entry.publishError ?? "", message);
+    assert.equal(entry.receipt, null);
+  }
+  await store.getState().checkPublication();
+  assert.equal(writes, 1);
+  assert.deepEqual(reads, [commandId, commandId, commandId]);
+  assert.equal(activeEditor(store.getState())?.receipt?.id, commandId);
+  assert.equal(activeEditor(store.getState())?.publishCommandId, null);
+  assert.equal(activeEditor(store.getState())?.preview, null);
 });
 
 test("uncertain HTTP publication reuses the command ID when explicitly checked again", async (t) => {

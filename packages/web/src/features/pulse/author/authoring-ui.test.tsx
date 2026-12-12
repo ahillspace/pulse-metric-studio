@@ -3,10 +3,14 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { catalog, draft } from "../testing/fixtures";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { catalog, draft, receipt, session } from "../testing/fixtures";
+import { pulseApi, PulseApiError } from "../api/client";
+import { PublishSection } from "../components/PublishSection";
+import { useConnection } from "../connections/controller";
 import { MetricTable } from "./MetricTable";
 import { ProposalReview } from "./ProposalReview";
-import type { DraftEditor } from "./controller";
+import { createAuthorController, useAuthor, type DraftEditor } from "./controller";
 import { summarizeProposal } from "./proposal-summary";
 import { clampAssistantWidth } from "../shell/ResizableAssistant";
 import {
@@ -14,6 +18,70 @@ import {
   datasourcePopoverLayout,
   resolveDatasourceListKey,
 } from "../datasource-picker-actions";
+
+test("checking an unconfirmed result reads the receipt and only an explicit retry can publish", async (t) => {
+  const originalAuthor = useAuthor.getState();
+  const originalConnection = useConnection.getState();
+  const globals = ["document", "window", "HTMLElement"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  let view: ReactTestRenderer | undefined;
+  t.after(() => {
+    act(() => view?.unmount());
+    useAuthor.setState(originalAuthor, true);
+    useConnection.setState(originalConnection, true);
+    for (const [key, descriptor] of globals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  Object.defineProperty(globalThis, "document", { configurable: true, value: Object.assign(new EventTarget(), { getElementById: () => null }) });
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { setTimeout } });
+  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: class {} });
+  const record = draft();
+  const writes: string[] = [], reads: string[] = [];
+  const local = createAuthorController({
+    ...pulseApi,
+    readDraft: async () => record,
+    preview: async (draftId, revision) => ({
+      draftId, revision, context: record.context, datasourceName: "A", previewFingerprint: "reviewed",
+      metrics: [{ ...receipt().items[0].summary, name: "Sales", description: "" }],
+      digestAudience: "", followMode: "none", issues: [],
+    }),
+    publish: async (_id, { commandId }) => {
+      writes.push(commandId);
+      if (writes.length > 1) return { ...receipt(commandId), publishing: true, finishedAt: null };
+      throw new Error("Lost response");
+    },
+    readReceipt: async (id) => {
+      reads.push(id);
+      throw new PulseApiError("Publication receipt not found.", 404, "receipt_not_found");
+    },
+  }, async () => ({ catalog: catalog() }), () => session);
+  await local.getState().openDraft(record.id);
+  await local.getState().reviewPublication();
+  useAuthor.setState(local.getState(), true);
+  const unsubscribe = local.subscribe((state) => useAuthor.setState(state, true));
+  t.after(() => { unsubscribe(); local.getState().dispose(); });
+  useConnection.setState({ session });
+  act(() => { view = create(<PublishSection onActivity={() => {}} />); });
+  const click = async (label: string) => {
+    const button = view!.root.findByProps({ "aria-label": label });
+    assert.ok(!button.props.disabled, label);
+    await act(async () => { button.props.onClick(); });
+  };
+  await click("Publish reviewed draft");
+  await click("Check publication result");
+  assert.equal(writes.length, 1);
+  assert.deepEqual(reads, [writes[0]]);
+  assert.match(JSON.stringify(view!.toJSON()), /Retrying can create/);
+  await click("Close dialog");
+  assert.equal(view!.root.findAllByProps({ role: "dialog" }).length, 0);
+  await act(async () => { await local.getState().reviewPublication(); });
+  await click("Check publication result");
+  await click("Retry publication");
+  assert.deepEqual(writes, [writes[0], writes[0]]);
+  assert.equal(local.getState().entries.a.publishCommandId, writes[0], "the original request is still running");
+  await click("Close dialog");
+});
 
 test("slicer selection keeps font weight stable despite later legacy active styles", () => {
   const css = readFileSync(new URL("../workflows.css", import.meta.url), "utf8");
