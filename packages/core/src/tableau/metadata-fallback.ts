@@ -364,7 +364,7 @@ export function classifyGraphqlNodes(nodes: GraphqlNode[]): VdsField[] {
 }
 
 /** Fetch every field node across all pages. Returns null when the pod has no
- *  Metadata API / the datasource is not indexed; rethrows auth errors. */
+ *  Metadata API / the datasource is not indexed; rethrows auth and throttle errors. */
 async function fetchGraphqlNodes(
   session: TableauSession,
   luid: string,
@@ -384,7 +384,7 @@ async function fetchGraphqlNodes(
       { query: DATASOURCE_FIELDS_QUERY, variables: { luid, first: PAGE_SIZE, after } },
       { contentType: 'application/json', accept: 'application/json' },
     ).catch((e) => {
-      if (e instanceof TableauError && e.kind === 'auth') throw e;
+      if (e instanceof TableauError && (e.kind === 'auth' || e.status === 429)) throw e;
       return null;
     })) as any;
 

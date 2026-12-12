@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { getFieldCatalog, getLoadedFieldCatalog, invalidateFieldsCache } from './vds-fields.js';
-import { TableauError, type TableauSession } from './rest-client.js';
+import { getTableauThrottleStatus, TableauError, TableauThrottleError, type TableauSession } from './rest-client.js';
 
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; invalidateFieldsCache(); });
@@ -79,4 +79,41 @@ test('authentication failure propagates instead of becoming successful fallback 
   globalThis.fetch = async () => { calls++; return Response.json({ error: { code: '401002', summary: 'Session expired' } }, { status: 401 }); };
   await assert.rejects(() => getFieldCatalog(session(), luid, 'Fixture'), (error: unknown) => error instanceof TableauError && error.kind === 'auth');
   assert.equal(calls, 1);
+});
+
+test('required catalog refresh preserves provider and local cooldowns when VDS is unavailable', async () => {
+  const owner = { ...session(), userId: 'throttled-catalog' };
+  let calls = 0;
+  globalThis.fetch = async (input) => {
+    calls++;
+    if (String(input).endsWith('/metadata/graphql'))
+      return new Response('{}', { status: 429, headers: { 'Retry-After': '3600' } });
+    return new Response('{}', { status: 403 });
+  };
+
+  for (const sent of [true, false]) {
+    const before = calls;
+    await assert.rejects(getFieldCatalog(owner, luid, undefined, { refresh: true }), (error: unknown) => {
+      assert.ok(error instanceof TableauThrottleError);
+      assert.equal(error.status, 429);
+      assert.equal(error.throttle.sent, sent);
+      assert.ok(error.throttle.retryAt > error.throttle.serverTime);
+      assert.equal(error.throttle.retryAt, getTableauThrottleStatus(owner).retryAt);
+      return true;
+    });
+    assert.equal(getLoadedFieldCatalog(owner, luid), undefined);
+    if (!sent) assert.equal(calls, before, 'the second refresh must not reach Tableau during cooldown');
+  }
+});
+
+test('a throttled caption lookup leaves a usable VDS catalog intact', async () => {
+  const owner = { ...session(), userId: 'throttled-caption' };
+  globalThis.fetch = async (input) => String(input).endsWith('/metadata/graphql')
+    ? new Response('{}', { status: 429, headers: { 'Retry-After': '3600' } })
+    : Response.json({ data: [{ fieldName: 'Calculation_42', dataType: 'REAL', fieldRole: 'MEASURE' }] });
+
+  const catalog = await getFieldCatalog(owner, luid, 'Fixture');
+  assert.equal(getTableauThrottleStatus(owner).throttled, true);
+  assert.equal(catalog.source, 'vds');
+  assert.equal(catalog.measures[0]?.caption, 'Calculation_42');
 });
