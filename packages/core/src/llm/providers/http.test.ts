@@ -96,7 +96,9 @@ test('Responses and Anthropic Messages profiles use protocol-specific request an
 for (const [protocol, body] of [
   ['openai-responses', { output: {} }],
   ['openai-responses', { output: [{ content: { text: 'invalid' } }] }],
+  ['openai-responses', { output: [{ content: [{ type: 'output_text', text: 'partial' }, { type: 'output_text' }] }] }],
   ['anthropic-messages', { content: {} }],
+  ['anthropic-messages', { content: [{ type: 'text', text: 'partial' }, { type: 'text' }] }],
   ['anthropic-messages', { content: [{ text: 'partial' }, { text: {} }] }],
   ['openai-chat', { choices: [{ message: { content: {} } }] }],
 ] as const) {
@@ -112,6 +114,13 @@ for (const [protocol, body] of [
     });
   });
 }
+
+test('Anthropic preserves the answer alongside non-text blocks', async () => {
+  const provider = new HttpLlmProvider(profile('anthropic-messages'), async () => Response.json({
+    content: [{ type: 'thinking', thinking: 'internal' }, { type: 'text', text: 'answer' }],
+  }), allowEndpoint);
+  assert.equal((await provider.complete({ messages: [] })).text, 'answer');
+});
 
 test('Responses combines text parts and skips non-message output', async () => {
   const provider = new HttpLlmProvider(profile('openai-responses'), async () => Response.json({

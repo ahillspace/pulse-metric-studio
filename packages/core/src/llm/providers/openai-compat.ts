@@ -206,7 +206,7 @@ function contentText(blocks: unknown): string {
   let text = '';
   for (const block of blocks) {
     if (!block || typeof block !== 'object' || Array.isArray(block)) return '';
-    if (block.text === undefined) continue;
+    if (block.text === undefined && block.type !== 'text' && block.type !== 'output_text') continue;
     if (typeof block.text !== 'string') return '';
     text += block.text;
   }
