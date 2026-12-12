@@ -40,8 +40,8 @@ export function PublicationResult({ receipt, onClose, onActivity }: {
   const previewScope = JSON.stringify([receipt.id, receipt.context, sessionOwnerKey(session),
     receipt.items.map((item) => [item.metricId, item.definitionId, item.creationStatus, item.undoStatus, item.resolutionStatus])]);
   previews.setScope(previewScope);
-  const settled = (status: string) => status === "created" || status === "reused";
-  const digestFollowed = mode === "group" && receipt.follow.requested && settled(group.status) && settled(receipt.follow.membership.status);
+  const digestFollowed = mode === "group" && receipt.follow.requested &&
+    receipt.follow.subscriptions.length > 0 && followProblems.length === 0;
   const outcomeCounts = [
     [receipt.failedCount, "failed"],
     [receipt.unknownCount, "unconfirmed"],

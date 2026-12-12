@@ -6,5 +6,5 @@ export function publicationFollowProblems(follow: PulsePublishReceipt["follow"])
   const stages = follow.mode === "self"
     ? follow.subscriptions
     : [follow.group, follow.membership, ...follow.subscriptions];
-  return stages.filter(item => ["failed", "unknown", "not_attempted"].includes(item.status));
+  return stages.filter(item => item.status !== "created" && item.status !== "reused");
 }

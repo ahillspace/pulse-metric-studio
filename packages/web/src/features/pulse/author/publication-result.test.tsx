@@ -54,6 +54,42 @@ test("a successful publication without a digest does not warn about unrequested 
   assert.match(render(), /Digest setup needs attention/);
 });
 
+for (const mode of ["group", "self"] as const) {
+  test(`a skipped ${mode} subscription warns when the default metric is unresolved`, () => {
+    const result = receipt();
+    result.items[0].metricId = null;
+    result.items[0].resolutionStatus = "pending";
+    result.follow = {
+      version: 1, mode, requested: true,
+      group: mode === "group" ? { status: "created", id: "group" } : { status: "not_attempted" },
+      membership: { status: mode === "group" ? "created" : "not_attempted" },
+      subscriptions: [{ itemIndex: 0, status: "skipped", error: "No confirmed default metric is available." }],
+    };
+    const html = renderToStaticMarkup(<PublicationResult receipt={result} onClose={() => {}} onActivity={() => {}} />);
+    assert.match(html, /1 metric created/);
+    assert.doesNotMatch(html, /Followed by the/);
+    assert.match(html, mode === "group" ? /Digest setup needs attention/ : /Personal follow needs attention/);
+    assert.match(html, /No confirmed default metric is available/);
+  });
+}
+
+test("digest success requires confirmed subscriptions for the whole publication", () => {
+  const result = receipt();
+  result.digestAudience = "Sales";
+  result.follow = { version: 1, mode: "group", requested: true, group: { status: "reused", id: "group" },
+    membership: { status: "created" }, subscriptions: [] };
+  const render = () => renderToStaticMarkup(<PublicationResult receipt={result} onClose={() => {}} onActivity={() => {}} />);
+  assert.doesNotMatch(render(), /Followed by the/);
+  result.follow.subscriptions.push({ itemIndex: 0, metricId: "metric", status: "reused" });
+  assert.match(render(), /Followed by the Sales digest group/);
+  result.items.push({ ...result.items[0], itemIndex: 1, name: "Profit", metricId: null, resolutionStatus: "pending" });
+  result.createdCount++;
+  result.follow.subscriptions.push({ itemIndex: 1, status: "skipped" });
+  const mixed = render();
+  assert.doesNotMatch(mixed, /Followed by the/);
+  assert.match(mixed, /Digest setup needs attention/);
+});
+
 test("receipt-owned undo failures and uncertainty remain visible without a transport error", () => {
   const result = receipt();
   result.items[0].undoStatus = "failed";
