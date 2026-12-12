@@ -277,6 +277,9 @@ Failed navigation keeps the previous editor available.
 Publication verifies the initial metric's month-to-date timeframe through Tableau reads before resolving it for follow subscriptions.
 An unexpected timeframe retains the confirmed definition and records a resolution diagnostic.
 Publication excludes variants marked `is_default: false` even when their timeframe is month-to-date.
+It also excludes dimension-filtered variants.
+If both the list and detail omit the flag, the compatibility path requires a fresh detail read and a single metric ID across all complete list reads.
+After multiple IDs appear, automatic following requires explicit default confirmation.
 Reads that return only these variants or no metrics leave resolution pending while Tableau propagates the default metric.
 Permission failures and malformed Pulse response contracts fail resolution immediately.
 Retryable read failures retain the final provider diagnostic when polling exhausts; a later healthy empty read restores pending visibility.
@@ -576,6 +579,8 @@ No external renderer-compromise path was demonstrated in the [audit reassessment
 Only an explicit connection test or authoring request submits a prompt.
 Model catalogs are optional provider capabilities.
 Codex and Claude Code accept explicit model identifiers; OpenCode discovers its configured catalog.
+Settings can discover models for the saved OpenCode launcher on opening.
+After editing its command, choose Reload models to run discovery with the new command.
 Provider selection checks local launcher and model configuration without duplicating the capability subprocess.
 Each completion resolves current launch settings and owns its capability preflight.
 Explicit setup and health checks still inspect capabilities.
