@@ -24,7 +24,7 @@ export interface DeleteDependencies {
 // A newer observation can disprove an ID's ownership while the local plan is
 // loading. Check the latest disputes immediately before admitting the batch.
 function requireUndisputedTargets(session: TableauSession, plan: PulseDeletePlan): void {
-  const disputed = getDisputedMetricIds(session, plan.context);
+  const disputed = getDisputedMetricIds(session, plan.context, plan.snapshotId);
   if (plan.targets.some(target => target.kind === "metric" && disputed.has(target.id))) throw selectionUnavailable();
 }
 

@@ -472,6 +472,9 @@ Execution validates those cached inputs and sends only DELETE requests, without 
 Deleting a definition sends one definition DELETE; Tableau removes its metrics and subscriptions.
 Selected child metrics covered by that definition do not receive individual DELETE requests.
 If the inventory cannot establish whether a selected metric is the default, individual deletion stays blocked and the error asks for an inventory refresh.
+Conflicting metric identities or default flags invalidate individual deletion reviews for those IDs before admission.
+A partial read cannot settle the dispute.
+A clean inventory can authorize a new review without changing earlier displayed evidence.
 Individual metric DELETEs run in sequential groups of up to five; definition DELETEs remain serial.
 Every request in a group, including its bounded transport retries, settles before the next group starts.
 Confirmed deletions produce a cloned backend snapshot and a versioned inventory receipt without changing earlier review evidence.

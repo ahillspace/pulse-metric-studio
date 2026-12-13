@@ -74,7 +74,7 @@ test('a later ownership conflict blocks an open metric deletion without invalida
   setSession(session, { connectionId: 'connection', patSecret: '' });
   t.after(() => { globalThis.fetch = originalFetch; clearSession(); });
   const writes: string[] = [];
-  let disputed = false;
+  let phase: 'before' | 'conflict' | 'partial' | 'moved' = 'before';
   globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
     if (init?.method === 'DELETE') {
@@ -85,7 +85,8 @@ test('a later ownership conflict blocks an open metric deletion without invalida
       definitions: ['first', 'second'].map(id => ({ metadata: { id }, specification: { datasource: { id: 'datasource' } } })),
     });
     const owner = path.includes('/first/') ? 'first' : 'second';
-    const ids = owner === 'first' ? ['shared', 'peer'] : disputed ? ['shared'] : [];
+    if (owner === 'second' && phase === 'partial') return Response.json({}, { status: 403 });
+    const ids = owner === 'first' ? (phase === 'moved' ? ['peer'] : ['shared', 'peer']) : phase === 'before' ? [] : ['shared'];
     return Response.json({ metrics: ids.map(id => ({ id, definition_id: owner, specification: { filters: [] }, is_default: false })) });
   };
   const { snapshotId } = await loadPulseInventory(session, 'datasource');
@@ -101,9 +102,18 @@ test('a later ownership conflict blocks an open metric deletion without invalida
     }) }], removedMetricIds: [], removedDefinitionIds: [],
   }));
   await assert.rejects(pending, { code: 'delete_selection_unavailable' });
-  disputed = true;
+  phase = 'conflict';
   await loadPulseInventory(session, 'datasource', { refresh: true });
   await assert.rejects(service.execute(plan), { code: 'delete_selection_unavailable' });
   assert.deepEqual(writes, []);
   assert.equal((await review('peer')).previewFingerprint, peer.previewFingerprint);
+  phase = 'partial';
+  const partial = await loadPulseInventory(session, 'datasource', { refresh: true });
+  await assert.rejects(service.preview({ ...plan, snapshotId: partial.snapshotId }), { code: 'delete_selection_unavailable' });
+  phase = 'moved';
+  const fresh = await loadPulseInventory(session, 'datasource', { refresh: true });
+  await assert.rejects(service.execute(plan), { code: 'delete_selection_unavailable' });
+  assert.deepEqual(writes, []);
+  const newReview = await service.preview({ ...plan, snapshotId: fresh.snapshotId });
+  assert.equal(newReview.targets[0]!.definitionId, 'second');
 });

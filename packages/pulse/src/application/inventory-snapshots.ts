@@ -34,6 +34,16 @@ function stateFor(session: TableauSession, owner: PulseDraftContext): OwnerState
 }
 function retain(session: TableauSession, snapshot: InventorySnapshot): PulseInventoryResponse {
   const retained = snapshots.get(session) ?? new Map();
+  // A later clean inventory can authorize a new review, never revive an old
+  // review whose individual metric identity was disproved in this lifetime.
+  if (snapshot.disputedMetricIds.size && !retained.has(snapshot.inventory.snapshotId)) {
+    for (const prior of retained.values()) {
+      if (prior.inventory.lifetimeId !== snapshot.inventory.lifetimeId) continue;
+      for (const { metrics } of prior.inventory.definitions) {
+        for (const { metricId } of metrics) if (snapshot.disputedMetricIds.has(metricId)) prior.disputedMetricIds.add(metricId);
+      }
+    }
+  }
   retained.set(snapshot.inventory.snapshotId, snapshot);
   snapshots.set(session, retained);
   const states = owners.get(session)?.states;
@@ -131,6 +141,10 @@ export async function loadPulseInventory(session: TableauSession, datasourceLuid
       if (definition?.inventoryStatus === 'complete') definition.inventoryStatus = 'partial';
     }
   }
+  // A partial read may be missing the competing definition.
+  if (inventory.truncated || inventory.failures.length) {
+    for (const id of state.latest?.disputedMetricIds ?? []) disputedMetricIds.add(id);
+  }
   omitAmbiguousMetrics(inventory, facts, disputedMetricIds);
   // Merge original acquisition facts for local rows that a pending refresh could not yet list.
   for (const [id, fact] of state.latest?.facts ?? []) if (!facts.has(id) && inventory.definitions.some(definition => definition.metrics.some(metric => metric.metricId === id))) facts.set(id, structuredClone(fact));
@@ -180,9 +194,9 @@ function ownedSnapshot(session: TableauSession, owner: PulseDraftContext, snapsh
 export function getPulseInventorySnapshot(session: TableauSession, owner: PulseDraftContext, snapshotId: string): PulseInventoryResponse {
   return structuredClone(ownedSnapshot(session, owner, snapshotId).inventory);
 }
-export function getDisputedMetricIds(session: TableauSession, owner: PulseDraftContext): ReadonlySet<string> {
+export function getDisputedMetricIds(session: TableauSession, owner: PulseDraftContext, snapshotId: string): ReadonlySet<string> {
   requirePulseOwner(owner, session);
-  return new Set(stateFor(session, owner).latest?.disputedMetricIds);
+  return new Set(snapshots.get(session)?.get(snapshotId)?.disputedMetricIds);
 }
 export function getInventorySourceFacts(session: TableauSession, snapshotId: string, sourceIds: string[]): { owner: PulseDraftContext; viewId: string; facts: Map<string, InventorySourceFact> } {
   const snapshot = snapshots.get(session)?.get(snapshotId);
