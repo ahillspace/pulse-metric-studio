@@ -1,11 +1,13 @@
 import { desktopFetch } from '../desktop-transport';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  LLM_PROFILE_ID_IN_USE_MESSAGE,
   SAVED_SECRET_PLACEHOLDER,
   type LlmAuthMode,
   type LlmChatCompatibility,
   type LlmModelCatalogResponse,
   type LlmProfilePublic,
+  type LlmProfileWrite,
   type LlmProtocol,
   type LlmProviderStatus,
   type LlmStatusResponse,
@@ -27,7 +29,7 @@ const llmApi = {
   profiles: () => request<{ profiles: LlmProfilePublic[] }>('/api/llm/profiles'),
   setupModels: (protocol: LlmProtocol, command: string) => request<LlmModelCatalogResponse>(`/api/llm/setup/${encodeURIComponent(protocol)}/models?command=${encodeURIComponent(command)}`),
   setupStatus: (protocol: LlmProtocol, command: string) => request<SetupStatus>(`/api/llm/setup/${encodeURIComponent(protocol)}/status?command=${encodeURIComponent(command)}`),
-  save: (id: string, profile: Record<string, unknown>) => request<LlmProfilePublic>(`/api/llm/profiles/${encodeURIComponent(id)}`, 'PUT', profile),
+  save: ({ id, ...profile }: LlmProfileWrite) => request<LlmProfilePublic>(`/api/llm/profiles/${encodeURIComponent(id)}`, 'PUT', profile),
   remove: (id: string) => request<{ ok: true }>(`/api/llm/profiles/${encodeURIComponent(id)}`, 'DELETE'),
   test: (id: string) => request<LlmProviderStatus>(`/api/llm/profiles/${encodeURIComponent(id)}/test`, 'POST', {}),
   select: (provider: string) => request<{ ok: true; active: string }>('/api/llm/provider', 'POST', { provider }),
@@ -42,8 +44,6 @@ interface ProfileForm {
   discardSavedCredentials?: boolean;
   secret: string; hasSecret: boolean; clearSecret: boolean; headersText: string; headersDirty: boolean; clearHeaders: boolean; region: string; awsProfile: string; command: string; credentialCommand: string; hasCredentialCommand: boolean; credentialCommandHint: string | null; clearCredentialCommand: boolean; allowPrivateNetwork: boolean; source: 'environment' | 'saved' | 'new';
 }
-
-const duplicateIdMessage = 'A provider already uses this ID. Choose a different profile ID in Advanced settings.';
 
 const emptyForm: ProfileForm = { id: '', label: '', protocol: 'opencode', baseUrl: '', model: '', authMode: 'none', secret: '', hasSecret: false, clearSecret: false, headersText: '{}', headersDirty: false, clearHeaders: false, region: '', awsProfile: '', command: 'opencode', credentialCommand: '', hasCredentialCommand: false, credentialCommandHint: null, clearCredentialCommand: false, allowPrivateNetwork: false, source: 'new' };
 
@@ -180,14 +180,15 @@ export function LlmBadge() {
       if (!headers || Array.isArray(headers) || typeof headers !== 'object') throw new Error('Custom headers must be a JSON object.');
       if (form.headersDirty && Object.values(headers).some((value) => value === '[configured]')) throw new Error('Replace every [configured] header placeholder with its value before saving header changes.');
       const id = form.id.trim();
-      if (!editingExisting) {
-        // PUT also updates existing profiles. Never assume an empty or stale list proves this ID is free.
-        const current = await llmApi.profiles();
-        if (current.profiles.some(profile => profile.id === id)) throw new Error(duplicateIdMessage);
-      }
       const clearSecret = form.clearSecret || Boolean(form.discardSavedCredentials && !form.secret);
       const clearHeaders = form.clearHeaders || Boolean(form.discardSavedCredentials && !form.headersDirty);
-      const saved = await llmApi.save(id, { label: form.label, protocol: form.protocol, baseUrl: form.baseUrl, model: form.model, authMode: form.authMode, secret: form.secret || undefined, clearSecret, ...(form.headersDirty ? { headers } : {}), clearHeaders, region: form.region, awsProfile: form.awsProfile, command: form.command, ...credentialCommandWrite(form), allowPrivateNetwork: form.allowPrivateNetwork, chatCompatibility: form.protocol === 'openai-chat' ? form.chatCompatibility ?? 'auto' : 'auto' });
+      const saved = await llmApi.save({
+        id, createOnly: !editingExisting, label: form.label, protocol: form.protocol, baseUrl: form.baseUrl,
+        model: form.model, authMode: form.authMode, secret: form.secret || undefined, clearSecret,
+        ...(form.headersDirty ? { headers } : {}), clearHeaders, region: form.region, awsProfile: form.awsProfile,
+        command: form.command, ...credentialCommandWrite(form), allowPrivateNetwork: form.allowPrivateNetwork,
+        chatCompatibility: form.protocol === 'openai-chat' ? form.chatCompatibility ?? 'auto' : 'auto',
+      });
       setForm(formFromProfile(saved)); setSetupStatus(null); setFormDirty(false); setEditingExisting(true); setFeedback({ tone: 'success', message: 'Provider profile saved securely.' }); await load();
     } catch (error) { setFeedback({ tone: 'error', message: error instanceof Error ? error.message : String(error) }); }
     finally { setBusy(false); }
@@ -422,7 +423,7 @@ export function ProfileEditor({
         {existing && authUsesSecret && form.hasSecret && <label className="full llm-clear-secret"><input type="checkbox" checked={form.clearSecret} onChange={(event) => setForm({ ...form, clearSecret: event.target.checked, secret: event.target.checked ? '' : form.secret })} /> Clear the saved secret</label>}
         </div></details>
       </div>
-      {idInUse && <p className="section-hint warn" role="alert">{duplicateIdMessage}</p>}
+      {idInUse && <p className="section-hint warn" role="alert">{LLM_PROFILE_ID_IN_USE_MESSAGE}</p>}
       {losesSavedValues && <p className="section-hint warn" role="alert">Saving these changes removes any saved key, credential command and custom headers. Enter any replacements before saving.</p>}
       <p className="section-hint llm-test-usage">Test connection sends a model request and consumes provider usage. Usage limits and charges follow your provider account settings.</p>
       <div className="llm-editor-actions">

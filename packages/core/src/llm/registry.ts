@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { LLM_PROFILE_ID_IN_USE_MESSAGE } from '@pulse-metric-studio/shared';
 import type {
   LlmHealthReasonCode,
   LlmModelCatalogResponse,
@@ -47,6 +48,10 @@ export class LlmModelCatalogError extends Error {
     super(message);
     this.name = 'LlmModelCatalogError';
   }
+}
+
+class LlmProfileConflictError extends Error {
+  readonly statusCode = 409;
 }
 
 export class ProviderRegistry {
@@ -131,6 +136,7 @@ export class ProviderRegistry {
   async saveProfile(input: LlmProfileWrite): Promise<LlmProfilePublic> {
     return this.mutateProfile(input.id, async (writer) => {
       const before = this.profiles().find((profile) => profile.id === input.id);
+      if (input.createOnly && before) throw new LlmProfileConflictError(LLM_PROFILE_ID_IN_USE_MESSAGE);
       const beforeFingerprint = before ? this.profileFingerprint(input.id, before) : null;
       // Resolve preservation against the effective profile, which can come from
       // the environment rather than the saved store. Clear flags win here.
