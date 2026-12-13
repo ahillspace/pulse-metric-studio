@@ -380,12 +380,12 @@ for (const [groupStatus, replaceOwner] of [["created", false], ["unknown", true]
     await store.getState().publishReviewed();
     await manager.getState().ensureLoaded();
     await manager.getState().loadTargets();
-    await store.getState().checkPublication();
+    await store.getState().checkPublication("check");
     assert.equal(invalidations, 1, "only the timeout has triggered a refresh");
     assert.equal(manager.getState().inventory?.snapshotId, "snapshot-early");
     const groupName = async () => (await manager.getState().loadTargets()).targets[0].name;
     reviewingFinal = true;
-    const check = store.getState().checkPublication();
+    const check = store.getState().checkPublication("check");
     if (replaceOwner) {
       owner = { ...session, userId: "other", sessionGeneration: 2 };
       await manager.getState().activateContext(context, "A", owner);
@@ -419,6 +419,7 @@ test("publication invalidates once after a receipt, but not when no request was 
   await store.getState().reviewPublication();
   await store.getState().publishReviewed();
   assert.deepEqual(invalidated, [draft("a").context]);
+  assert.equal(activeEditor(store.getState())?.receiptOpen, true, "direct publication opens its results");
   await store.getState().reviewPublication();
   connected = null;
   await store.getState().publishReviewed();
@@ -835,6 +836,41 @@ test("saved revision is reviewed and local edits invalidate publication", async 
   assert.equal(published, 0);
 });
 
+test("reconnecting recovers the dismissed publication and refreshes inventory without opening its receipt", async (t) => {
+  let owner = session;
+  let request: PublishPulseDraftRequest | undefined;
+  const invalidations: number[] = [];
+  const { store } = fixture({
+    publish: async (_id: string, input: PublishPulseDraftRequest) => {
+      request = input;
+      return { ...receipt(input.commandId), publishing: true, finishedAt: null };
+    },
+    readPublication: async (draftId: string, _owner: unknown, commandId?: string) => {
+      if (!request) return null;
+      if (commandId) assert.equal(commandId, request.commandId);
+      return { draftId, request, state: "admitted", receipt: receipt(request.commandId) };
+    },
+  }, () => owner, (_context, publisher) => invalidations.push(publisher!.sessionGeneration));
+  t.after(() => store.getState().dispose());
+  await store.getState().openDraft("a");
+  await store.getState().reviewPublication();
+  await store.getState().publishReviewed();
+  store.getState().closePreview();
+  const commandId = activeEditor(store.getState())!.pendingPublication!.commandId;
+  owner = { ...session, sessionGeneration: 2 };
+  await store.getState().checkPublication("recover");
+  const entry = activeEditor(store.getState())!;
+  assert.equal(entry.preview, null, "the previous session's review no longer authorizes a write");
+  assert.equal(entry.pendingPublication, null);
+  assert.equal(entry.receipt?.id, commandId);
+  assert.equal(entry.receiptOpen, false);
+  assert.deepEqual(invalidations, [1, 2]);
+  store.getState().showReceipt();
+  await store.getState().checkPublication("recover");
+  assert.equal(activeEditor(store.getState())?.receiptOpen, true, "a background check leaves an open receipt alone");
+  assert.deepEqual(invalidations, [1, 2], "reading history does not invalidate inventory again");
+});
+
 test("checking a receipt keeps an unresolved command until its result is available, even offline", async (t) => {
   let connected: typeof session | null = session;
   let writes = 0;
@@ -856,16 +892,17 @@ test("checking a receipt keeps an unresolved command until its result is availab
   assert.ok(commandId);
   connected = null;
   for (const message of [/Read failed/, /in progress/]) {
-    await store.getState().checkPublication();
+    await store.getState().checkPublication("check");
     const entry = activeEditor(store.getState())!;
     assert.equal(entry.pendingPublication?.commandId, commandId);
     assert.match(entry.publishError ?? entry.publishNotice ?? "", message);
     assert.equal(entry.receiptOpen, false);
     if (entry.receipt) assert.equal(entry.receipt.publishing, true);
   }
-  await store.getState().checkPublication();
+  await store.getState().checkPublication("check");
   assert.equal(writes, 1);
   assert.deepEqual(reads, [commandId, commandId, commandId]);
+  assert.equal(activeEditor(store.getState())?.receiptOpen, true, "an explicit check opens its results");
   assert.equal(activeEditor(store.getState())?.receipt?.id, commandId);
   assert.equal(activeEditor(store.getState())?.pendingPublication, null);
   assert.equal(activeEditor(store.getState())?.preview, null);
@@ -886,7 +923,7 @@ test("a missing attempt permits only an explicit retry of the original review", 
   await store.getState().publishReviewed();
   await store.getState().publishReviewed("retry");
   assert.equal(writes.length, 1, "the unresolved command needs a check");
-  await store.getState().checkPublication();
+  await store.getState().checkPublication("check");
   await store.getState().publishReviewed();
   assert.equal(writes.length, 1, "an ordinary Publish cannot retry");
   await store.getState().publishReviewed("retry");
@@ -909,12 +946,12 @@ test("a mismatched receipt and a stale preview cannot release an unconfirmed com
   await store.getState().reviewPublication();
   await store.getState().publishReviewed();
   lookup = { draftId: "a", request: writes[0], state: "admitted", receipt: receipt("different") };
-  await store.getState().checkPublication();
+  await store.getState().checkPublication("check");
   assert.match(activeEditor(store.getState())?.publishError ?? "", /different publication/);
   assert.equal(activeEditor(store.getState())?.receipt, null);
   await store.getState().publishReviewed("retry");
   lookup = { draftId: "a", request: writes[0], state: "prepared" };
-  await store.getState().checkPublication();
+  await store.getState().checkPublication("check");
   store.getState().setAudience("Changed");
   await store.getState().publishReviewed("retry");
   assert.equal(writes.length, 1);
@@ -945,7 +982,7 @@ test("checking an uncertain publication reads the original receipt without anoth
   );
   available = true;
   Object.assign(saved!, { state: "admitted", receipt: receipt(commands[0]) });
-  await store.getState().checkPublication();
+  await store.getState().checkPublication("check");
   assert.equal(commands.length, 1);
   assert.equal(activeEditor(store.getState())?.receipt?.id, commands[0]);
 });
@@ -1049,7 +1086,7 @@ test("uncertain publication checks the original reviewed command after edits and
   await store.getState().publishReviewed();
   assert.equal(commands.length, 1);
   connected = { ...session, sessionGeneration: 2 };
-  await store.getState().checkPublication();
+  await store.getState().checkPublication("check");
   assert.equal(
     activeEditor(store.getState())?.document.digestAudience,
     "New unsaved edits",
@@ -1372,6 +1409,7 @@ test("a recovered job that expired reads the final durable receipt without resub
   const request = { commandId: crypto.randomUUID(), expectedRevision: 1, previewFingerprint: "original" };
   const reads: Array<string | undefined> = [];
   let watches = 0;
+  let invalidations = 0;
   const { store } = fixture({
     readPublication: async (draftId: string, _owner: unknown, id?: string) => {
       reads.push(id);
@@ -1385,11 +1423,13 @@ test("a recovered job that expired reads the final durable receipt without resub
       throw new PulseApiError("This batch expired.", 404, "job_not_found");
     },
     publish: async () => assert.fail("Recovery must not dispatch any publication"),
-  });
+  }, () => session, () => { invalidations++; });
   t.after(() => store.getState().dispose());
   await store.getState().openDraft("a");
   assert.deepEqual(reads, [undefined, request.commandId]);
   assert.equal(watches, 1);
+  assert.equal(invalidations, 1, "the recovered final receipt still refreshes inventory");
+  assert.equal(activeEditor(store.getState())?.receiptOpen, false, "background job recovery leaves results closed");
   assert.equal(activeEditor(store.getState())?.pendingPublication, null);
   assert.equal(activeEditor(store.getState())?.receipt?.id, request.commandId);
 });

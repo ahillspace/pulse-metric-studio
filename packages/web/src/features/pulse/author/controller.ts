@@ -84,6 +84,7 @@ type AuthorTransport = Pick<
   | "readReceipt"
   | "cancelJob"
 >;
+type PublicationCheck = "recover" | "check" | "retire";
 interface AuthorState {
   drafts: PulseDraftSummary[];
   draftTotal: number;
@@ -116,7 +117,7 @@ interface AuthorState {
   clearChat: () => void;
   reviewPublication: () => Promise<void>;
   reviewRemaining: () => Promise<void>;
-  checkPublication: (id?: string, abandon?: boolean) => Promise<void>;
+  checkPublication: (intent: PublicationCheck, id?: string) => Promise<void>;
   showReceipt: () => void;
   closePreview: () => void;
   publishReviewed: (action?: "retry") => Promise<void>;
@@ -306,7 +307,7 @@ export function createAuthorController(
           "Connect to this draft's Tableau connection and site to continue.",
         );
     };
-    const publicationView = (entry: DraftEditor, publisher: SessionOwner) => {
+    const publicationView = (entry: DraftEditor, publisher: SessionOwner, intent: PublicationCheck | "publish") => {
       const id = entry.record.id;
       const key = sessionOwnerKey(publisher);
       const ownsEntry = () => !disposed && sessionOwnerKey(get().entries[id]?.publicationOwner ?? null) === key;
@@ -319,17 +320,19 @@ export function createAuthorController(
         write: (publishJob) => update(id, { publishJob }),
       });
       let settled: PulsePublishReceipt | null = null;
-      const receive = (request: PublishPulseDraftRequest, receipt: PulsePublishReceipt, open: boolean) => {
+      const receive = (request: PublishPulseDraftRequest, receipt: PulsePublishReceipt, refreshInventory = true) => {
         if (receipt.id !== request.commandId)
           throw new Error("The receipt belongs to a different publication.");
-        if (open && !receipt.publishing) settled = receipt;
+        if (refreshInventory && !receipt.publishing) settled = receipt;
         if (!current()) return;
-        const preview = approvedPreview(get().entries[id], request);
+        const latest = get().entries[id];
+        const preview = approvedPreview(latest, request);
+        const alreadyOpen = latest.receiptOpen && latest.receipt?.id === receipt.id;
         const stopped = job.stopReason && publicationLeftUnsent(receipt);
         update(id, {
           pendingPublication: receipt.publishing ? request : null,
           preview: receipt.publishing ? preview : null,
-          receipt, receiptOpen: open && !receipt.publishing && !preview?.hidden, publishError: null,
+          receipt, receiptOpen: !receipt.publishing && (intent !== "recover" || alreadyOpen), publishError: null,
           publicationRecovery: undefined,
           publishNotice: receipt.publishing ? "Publication is still in progress." : stopped
             ? stoppedMessage(job.stopReason, "The publication", "Some publication steps were not sent. Review the item and follow results.")
@@ -337,12 +340,13 @@ export function createAuthorController(
         });
         onReceipt(receipt);
       };
-      const apply = (attempt: PulsePublicationAttempt, expected: PublishPulseDraftRequest | null, open: boolean) => {
+      const apply = (attempt: PulsePublicationAttempt, expected: PublishPulseDraftRequest | null) => {
         if (attempt.draftId !== id || (expected && !samePublication(attempt.request, expected)))
           throw new Error("The server returned a different publication attempt.");
         if (attempt.state === "admitted") {
           if (!attempt.receipt) throw new Error("The admitted publication is missing its receipt.");
-          receive(attempt.request, attempt.receipt, open);
+          // Loading historical results alone should not invalidate a warm inventory.
+          receive(attempt.request, attempt.receipt, expected !== null || intent === "publish");
         } else if (current() && attempt.state === "rejected") {
           update(id, {
             pendingPublication: null, preview: null, publicationRecovery: undefined,
@@ -461,7 +465,7 @@ export function createAuthorController(
           set({ activeId: id, loading: false });
           if (contextMatches(entry.record.context, session()))
             void get().refreshCatalog(id);
-          await get().checkPublication(id);
+          await get().checkPublication("recover", id);
         } catch (error) {
           if (request === navigation)
             set({ loading: false, error: errorMessage(error) });
@@ -497,7 +501,7 @@ export function createAuthorController(
             }));
           if (request !== navigation || sessionOwnerKey(owner) !== sessionOwnerKey(session())) return;
           set({ activeId: record.id, loading: false });
-          await Promise.all([get().refreshCatalog(record.id), get().checkPublication(record.id)]);
+          await Promise.all([get().refreshCatalog(record.id), get().checkPublication("recover", record.id)]);
         } catch (error) {
           if (request === navigation)
             set({ loading: false, error: errorMessage(error) });
@@ -904,7 +908,7 @@ export function createAuthorController(
         if (!entry?.preview || entry.publishBusy) return;
         update(entry.record.id, { preview: entry.pendingPublication ? { ...entry.preview, hidden: true } : null });
       },
-      async checkPublication(id = get().activeId ?? undefined, abandon = false) {
+      async checkPublication(intent, id = get().activeId ?? undefined) {
         if (!id || get().closeStatus !== "open") return;
         const owner = session();
         let entry = get().entries[id];
@@ -922,15 +926,15 @@ export function createAuthorController(
         const request = entry.pendingPublication;
         const publisher = entry.publicationOwner;
         if (!publisher || entry.publishBusy || (owner && !contextMatches(entry.record.context, owner)) ||
-            (!owner && (!request || abandon))) return;
+            (!owner && (!request || intent === "retire"))) return;
         update(id, { publishBusy: true, publicationRecovery: "checking" });
-        const view = publicationView(entry, publisher);
+        const view = publicationView(entry, publisher, intent);
         try {
           if (!owner) {
-            if (request) view.receive(request, await transport.readReceipt(request.commandId), true);
+            if (request) view.receive(request, await transport.readReceipt(request.commandId));
             return;
           }
-          const attempt = abandon && request ? await transport.abandonPublication(id, request, owner)
+          const attempt = intent === "retire" && request ? await transport.abandonPublication(id, request, owner)
             : await transport.readPublication(id, owner, request?.commandId);
           if (!attempt) {
             if (request && view.current()) update(id, {
@@ -939,15 +943,15 @@ export function createAuthorController(
             });
             return;
           }
-          view.apply(attempt, request, Boolean(request));
+          view.apply(attempt, request);
           if (view.current() && attempt.jobId && session()) {
             try {
               const receipt = await transport.watchPublication(attempt.jobId, owner, view.job.observe);
-              view.receive(attempt.request, receipt, true);
+              view.receive(attempt.request, receipt);
             } catch (error) {
               if (!(error instanceof PulseApiError && error.code === "job_not_found")) throw error;
               const latest = await transport.readPublication(id, owner, attempt.request.commandId);
-              if (latest) view.apply(latest, attempt.request, true);
+              if (latest) view.apply(latest, attempt.request);
               else throw error;
             }
           }
@@ -970,7 +974,7 @@ export function createAuthorController(
         update(id, { publishBusy: true, pendingPublication: request, publicationRecovery: undefined,
           preview: { ...entry.preview, approvedCommandId: request.commandId },
           publishError: null, publishNotice: null, receipt: null, receiptOpen: false });
-        const view = publicationView(entry, owner);
+        const view = publicationView(entry, owner, "publish");
         let sent = false;
         try {
           const intent = await transport.preparePublication(id, request, owner);
@@ -978,7 +982,7 @@ export function createAuthorController(
           if (!intent || intent.draftId !== id || !samePublication(intent.request, request))
             throw new Error("The server did not confirm this publication request.");
           if (intent.state !== "prepared" || !session() || get().closeStatus !== "open") {
-            view.apply(intent, request, true);
+            view.apply(intent, request);
             return;
           }
           const latest = get().entries[id];
@@ -986,7 +990,7 @@ export function createAuthorController(
             throw new Error("The configuration changed. Retire this attempt and review the current configuration.");
           sent = true;
           const receipt = await transport.publish(id, request, view.job.observe);
-          view.receive(request, receipt, true);
+          view.receive(request, receipt);
         } catch (error) {
           if (!view.current()) return;
           update(id, { publishError: `${errorMessage(error)} The result is unconfirmed. Check this publication before starting a new review.` });
@@ -996,7 +1000,7 @@ export function createAuthorController(
             const blockedByAnother = !sent && error instanceof PulseApiError && error.code === "publication_busy";
             const expected = blockedByAnother ? null : request;
             const attempt = await transport.readPublication(id, owner, expected?.commandId);
-            if (attempt) view.apply(attempt, expected, true);
+            if (attempt) view.apply(attempt, expected);
           } catch (lookupError) {
             if (view.current()) update(id, { publishError: `${errorMessage(error)} The result is unconfirmed. Status lookup failed. ${errorMessage(lookupError)}` });
           }

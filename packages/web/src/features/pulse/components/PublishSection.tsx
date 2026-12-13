@@ -41,11 +41,11 @@ export function PublishSection({
   const recoveryActions = (
     <>
       <button className="btn" disabled={entry.publishBusy || !connected}
-        onClick={() => void useAuthor.getState().checkPublication(entry.record.id, true)}>
+        onClick={() => void useAuthor.getState().checkPublication("retire", entry.record.id)}>
         Retire if unsubmitted
       </button>
       <button className="btn primary" disabled={entry.publishBusy} aria-label="Check publication result"
-        onClick={() => void useAuthor.getState().checkPublication()}>
+        onClick={() => void useAuthor.getState().checkPublication("check", entry.record.id)}>
         <BusyLabel busy={checking} idle="Check publication result" active="Checking..." />
       </button>
     </>
