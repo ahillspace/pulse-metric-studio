@@ -166,11 +166,20 @@ test('partial inventory keeps unrelated rows and excludes every conflicting ID a
   assert.match(bounded.diagnostic?.message ?? '', /item limit/);
 });
 
-test('an invalid list flag fails before selection even when another row advertises a default', async () => {
-  globalThis.fetch = async () => Response.json({ metrics: [
-    { id: 'A', is_default: 'true' }, { id: 'B', is_default: true, specification: monthToDate },
-  ] });
-  await assert.rejects(resolveDefaultMetricId(session, 'definition', 1), /identity/);
+test('an invalid list flag fails before selection or another poll', async () => {
+  for (const metrics of [
+    [{ id: 'A', is_default: 'false' }],
+    [{ id: 'A', is_default: 'true' }, { id: 'B', is_default: true, specification: monthToDate }],
+  ]) {
+    let reads = 0;
+    globalThis.fetch = async () => {
+      reads++;
+      return Response.json({ metrics });
+    };
+    await assert.rejects(resolveDefaultMetricId(session, 'definition', 2),
+      (error: unknown) => error instanceof TableauError && error.status === 502 && /identity/.test(error.message));
+    assert.equal(reads, 1);
+  }
 });
 
 test('two explicitly listed defaults never select a follow target by order', async () => {
