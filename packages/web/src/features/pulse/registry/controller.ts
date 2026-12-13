@@ -18,7 +18,7 @@ import {
   type RegistryActionResults,
 } from "../registry-actions";
 import { mergeFollowStates, replaceFollowDetails, replaceFollowMetrics, selectFollowMetrics, unavailableFollowState } from "../follow-state";
-import { applyInventoryPatch } from "./inventory-patch";
+import { applyInventoryPatch, confirmedInventorySnapshot } from "./inventory-patch";
 import type { FollowState } from "./view-types";
 import {
   followTargetItemKey,
@@ -145,8 +145,8 @@ export function createRegistryController(
   type InventoryRead = {
     identity: InventoryIdentity;
     promise: Promise<CachedInventory>;
-    inventory: PulseInventoryResponse | null;
-    received: boolean;
+    candidates: Map<string | undefined, PulseInventoryResponse>;
+    inventory?: PulseInventoryResponse;
     detailScope: DetailScope;
     countVersions: Map<string, number>;
   };
@@ -261,6 +261,12 @@ export function createRegistryController(
       }
       const read = pending.get(scope.key);
       if (read?.inventory) read.inventory = applyInventoryPatch(read.inventory, patch);
+      else if (read) {
+        // An evicted base can be replaced before the refresh response reaches us.
+        const previous = read.candidates.get(patch.lifetimeId);
+        const candidate = previous ? applyInventoryPatch(previous, patch) : confirmedInventorySnapshot(patch);
+        if (candidate) read.candidates.set(patch.lifetimeId, candidate);
+      }
       if (scope.key === activeKey() && get().inventory) {
         const inventory = applyInventoryPatch(get().inventory!, patch);
         if (inventory !== get().inventory) set({ inventory, followState: addMissingEvidence(get().followState, ids) });
@@ -547,20 +553,19 @@ export function createRegistryController(
           }
           detailScopes.delete(scope.key);
           const detailScope = detailScopeFor(scope.key);
-          // Keep a patchable snapshot across navigation without marking the read as received.
+          const previous = get().inventory;
           operation = {
             identity: { detailScope }, promise: undefined!, detailScope, countVersions: new Map(),
-            inventory: get().inventory, received: false,
+            candidates: new Map(previous ? [[previous.lifetimeId, previous]] : []),
           };
           const read = operation;
           read.promise = (async (): Promise<CachedInventory> => {
             const response = await get().trackProviderOperation(() => transport.inventory(scope.context!, scope.owner, options), scope.owner);
             // The response establishes the lifetime. Only revisions inside it are comparable.
-            const candidate = read.inventory;
-            const inventory = candidate && candidate.lifetimeId === response.lifetimeId &&
-              (candidate.revision ?? 0) > (response.revision ?? 0) ? candidate : response;
+            const candidate = read.candidates.get(response.lifetimeId);
+            read.candidates.clear();
+            const inventory = candidate && (candidate.revision ?? 0) > (response.revision ?? 0) ? candidate : response;
             read.inventory = inventory;
-            read.received = true;
             const result = (followState: FollowState | null): CachedInventory => {
               const rebased = read.inventory ?? inventory;
               const knownIds = new Set(idsFor(inventory));
@@ -620,8 +625,8 @@ export function createRegistryController(
           }).catch(() => {});
         }
         const read = operation;
-        set({ loading: !read.received, followLoading: read.received, error: null,
-          ...(read.received ? { inventory: read.inventory } : {}) });
+        set({ loading: !read.inventory, followLoading: Boolean(read.inventory), error: null,
+          ...(read.inventory ? { inventory: read.inventory } : {}) });
         try {
           await read.promise;
           const latest = cache.get(scope.key);

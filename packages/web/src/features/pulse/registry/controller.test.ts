@@ -8,7 +8,7 @@ import type {
   PulseVariantSummary,
 } from "@pulse-metric-studio/shared";
 import { createRegistryController } from "./controller";
-import { applyInventoryPatch } from "./inventory-patch";
+import { applyInventoryPatch, confirmedInventorySnapshot } from "./inventory-patch";
 import { deferred, draft, inventory, session } from "../testing/fixtures";
 import { unavailableFollowState } from "../follow-state";
 import { decodeVariantResponse, registryApi, type RegistryApi } from "../api/registry";
@@ -1267,6 +1267,42 @@ for (const kind of ["create", "delete"] as const) test(`navigation preserves a c
     phase === "inventory" ? "available" : "not_requested");
 });
 
+for (const initial of ["absent", "retired"] as const) test(`a confirmed snapshot survives a pending read with ${initial} inventory`, async () => {
+  const reply = deferred<PulseVariantSummary>();
+  const delivery = deferred<PulseInventoryResponse>();
+  const source = { ...inventory(), revision: 1, lifetimeId: initial === "retired" ? "prior" : "owner", viewId: "owned-view" };
+  const variant = { ...source.definitions[0].metrics[0], metricId: "new" };
+  const confirmed = { ...structuredClone(source), lifetimeId: "owner", revision: 3, snapshotId: "patched-3" };
+  confirmed.definitions[0].metrics.push(variant);
+  let reads = 0;
+  const store = fixture({
+    inventory: async () => ++reads === 1 ? source : delivery.promise,
+    fork: () => reply.promise,
+  });
+  const a = draft("a").context;
+  await store.getState().activateContext(a, "A", session);
+  const startMutation = () => store.getState().fork({ version: 1, sourceMetricIds: ["metric"], clauses: [] }, new Map());
+  let mutation: Promise<void>, reading: Promise<void>;
+  if (initial === "absent") {
+    mutation = startMutation();
+    store.getState().setContext(draft("b").context, "B", session);
+    await store.getState().invalidate(a, session);
+    reading = store.getState().activateContext(a, "A", session);
+  } else {
+    reading = store.getState().refresh();
+    mutation = startMutation();
+  }
+  reply.resolve({ attempted: 1, created: 1, existing: 0, failed: 0, pendingVisibility: 0, results: [],
+    inventoryPatch: { ...inventoryPatch(3, [{ definitionId: "definition-metric", metric: variant }]),
+      lifetimeId: confirmed.lifetimeId, inventory: confirmed } });
+  await mutation;
+  assert.deepEqual(store.getState().inventory, initial === "absent" ? null : source, "only the pending read can establish the inventory lifetime");
+  delivery.resolve({ ...source, lifetimeId: confirmed.lifetimeId, revision: 2, snapshotId: "refreshed-2" });
+  await reading;
+  assert.deepEqual(store.getState().inventory, confirmed);
+  assert.equal(reads, 2);
+});
+
 test("partial deletion patches only confirmed removals and an older refresh cannot resurrect them", async () => {
   const refresh = deferred<PulseInventoryResponse>();
   let reads = 0;
@@ -1466,8 +1502,11 @@ test("complete receipt coordinates must match the normalized snapshot envelope",
   const base = { ...inventory(), lifetimeId: "owner", revision: 1, viewId: "owned-view" };
   const patch = { ...inventoryPatch(2), lifetimeId: "owner", inventory: { ...base, snapshotId: "patched-2", revision: 2 } };
   for (const conflict of [{ snapshotId: "wrong" }, { viewId: "wrong" }, { lifetimeId: "wrong" }, { revision: 3 }]) {
-    assert.equal(applyInventoryPatch(base, { ...patch, inventory: { ...patch.inventory, ...conflict } }), base);
+    const invalid = { ...patch, inventory: { ...patch.inventory, ...conflict } };
+    assert.equal(confirmedInventorySnapshot(invalid), null);
+    assert.equal(applyInventoryPatch(base, invalid), base);
   }
+  assert.equal(confirmedInventorySnapshot(inventoryPatch(2)), null);
   assert.equal(applyInventoryPatch(base, patch), patch.inventory);
 });
 
