@@ -56,6 +56,7 @@ export async function getExistingMetrics(
   options: {
     refresh?: boolean;
     disputedMetricIds?: Set<string>;
+    cutoffByDefinition?: Map<string, string[]>;
     capture?: (definition: PulseDefinition, metric: PulseExactMetric, acquiredAt: number) => void;
   } = {},
 ): Promise<ExistingMetricsResult> {
@@ -146,6 +147,7 @@ export async function getExistingMetrics(
       const incomplete = !Array.isArray(listed) && listed.truncated;
       if (!Array.isArray(listed) && incomplete) {
         metricsTruncated = true;
+        if (listed.cutoffMetricIds) options.cutoffByDefinition?.set(definitionId, listed.cutoffMetricIds);
         const diagnostic = listed.diagnostic ?? { message: 'Pulse metric inventory is incomplete.' };
         if (listed.conflictingMetricIds?.length) {
           for (const metricId of listed.conflictingMetricIds) {

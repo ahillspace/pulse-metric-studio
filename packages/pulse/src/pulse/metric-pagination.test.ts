@@ -217,6 +217,25 @@ for (const late of [
   }), { code: 'delete_selection_unavailable' });
 });
 
+test('a second owner after the cutoff can contradict a displayed or locally added metric', async () => {
+  const row = (id: string, definition_id: string) => ({ id, definition_id, is_default: false, specification: { filters: [] } });
+  mockDefinitionLists(id => Response.json({ metrics: id === 'first'
+    ? [row('shown', id), row('safe', id)]
+    : [null, row('shown', id), row('new', id)] }), ['first', 'second']);
+  const { snapshotId, definitions } = await loadPulseInventory(session, 'datasource');
+  const review = new PulseDeletionService();
+  await assert.rejects(review.preview({
+    context, snapshotId, definitionIds: [], metricIds: ['shown'], allowIncompleteInventory: false,
+  }), { code: 'delete_selection_unavailable' });
+  assert.deepEqual(definitions.flatMap(node => node.metrics.map(metric => metric.metricId)), ['safe']);
+  const patch = patchPulseInventory(session, context, snapshotId, {
+    upserts: [{ definitionId: 'first', metric: { ...definitions[0]!.metrics[0]!, metricId: 'new' } }],
+    removedMetricIds: [], removedDefinitionIds: [],
+  })!;
+  assert.deepEqual(patch.upserts, []);
+  assert.deepEqual([...getInventorySourceFacts(session, patch.snapshotId, ['shown', 'new', 'safe']).facts.keys()], ['safe']);
+});
+
 test('a previously disputed ID can still introduce another conflicting alias', async () => {
   globalThis.fetch = async () => Response.json({ metrics: [
     { id: 'A', is_default: false }, { id: 'A', is_default: true },

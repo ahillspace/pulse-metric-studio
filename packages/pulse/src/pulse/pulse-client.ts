@@ -49,6 +49,8 @@ export interface PulseMetricInventory {
   truncated: boolean;
   diagnostic?: PulseProviderDiagnostic;
   conflictingMetricIds?: string[];
+  /** Ownership evidence only. These rows cannot enter the displayed inventory. */
+  cutoffMetricIds?: string[];
   /** Preserve a terminal local limit while retaining a useful partial prefix for inventory views. */
   responseSizeExceeded?: true;
 }
@@ -190,7 +192,10 @@ export async function listMetricsInventory(
       metrics.set(id, record);
       progressed = true;
     }
-    if (pageFailure) return partial(pageFailure);
+    if (pageFailure) return {
+      ...partial(pageFailure),
+      ...(beyondCutoff.size ? { cutoffMetricIds: [...beyondCutoff.keys()] } : {}),
+    };
     const next = data.next_page_token;
     if (next === undefined || next === null || next === '') {
       if (conflictingMetricIds.size) return partial(METRIC_CONFLICT);
