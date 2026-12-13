@@ -91,15 +91,26 @@ test('multiple follower shapes cannot override contradictory type evidence or bl
   assert.deepEqual(added.map(row => row.status), ['unknown', 'followed', 'unknown']);
 });
 
-test('conflicting subscription rows and nested types cannot confirm a recipient or permit deletion', async () => {
-  const rows = [
+for (const [scenario, rows] of Object.entries({
+  'repeated and nested follower types': [
     { id: 'a', follower: { user: { id: 'recipient-a', type: 'GROUP' } } },
     { id: 'b', follower: { user_id: 'recipient-b' } },
     { id: 'c', follower: { group_id: 'recipient-c' } },
     { id: 'c', follower: { group_id: 'recipient-c' } },
     { id: 'c', follower: { user_id: 'recipient-c' } },
     { id: 'b', follower: { user_id: 'recipient-b' } },
-  ];
+  ],
+  'overlapping subscription ID aliases': [
+    { id: 'a', subscription_id: 'shared', follower: { user_id: 'recipient-a' } },
+    { id: 'b', follower: { user_id: 'recipient-b' } },
+    { subscription: { id: 'shared', follower: { group_id: 'recipient-c' } } },
+  ],
+  'repeated subscription ID with an empty alias': [
+    { id: 'shared', follower: { user_id: 'recipient-a' } },
+    { id: 'b', follower: { user_id: 'recipient-b' } },
+    { id: 'shared', follower: { user_id: null, group_id: 'recipient-c' } },
+  ],
+})) test(`conflicting ${scenario} cannot confirm a recipient or permit deletion`, async () => {
   const deletes: string[] = [];
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
@@ -107,10 +118,15 @@ test('conflicting subscription rows and nested types cannot confirm a recipient 
       deletes.push(url.pathname);
       return new Response(null, { status: 204 });
     }
+    if (!url.searchParams.has('metric_id')) return Response.json({ subscriptions: [] });
     return Response.json(url.searchParams.has('page_token')
-      ? { subscriptions: rows.slice(3) }
-      : { subscriptions: rows.slice(0, 3), next_page_token: 'last' });
+      ? { subscriptions: rows.slice(2) }
+      : { subscriptions: rows.slice(0, 2), next_page_token: 'last' });
   };
+  const state = await getFollowState(session, 'recipient-a', ['recipient-c'], ['metric'], { detail: true });
+  assert.equal(state.availabilityByMetricId.metric?.relationshipStatus, 'partial');
+  assert.deepEqual(state.userFollowerIdsByMetricId.metric, ['recipient-b']);
+  assert.deepEqual(state.groupFollowerIdsByMetricId.metric, []);
   const removed = await unfollowTargets(session, { operations });
   assert.deepEqual(deletes, ['/api/-/pulse/subscriptions/b']);
   assert.deepEqual(removed.map(row => row.status), ['failed', 'unfollowed', 'failed']);

@@ -1,6 +1,6 @@
 import { getSessionContext, isSessionCurrent, TableauError, type TableauSession } from '@pulse-metric-studio/core';
 import { PULSE_FOLLOW_DETAIL_BATCH_LIMIT } from '@pulse-metric-studio/shared';
-import type { FollowerCountBatchResult, SubscriptionRecord } from '../pulse/pulse-client.js';
+import { reconcileSubscriptionFollowers, type FollowerCountBatchResult, type SubscriptionRecord } from '../pulse/pulse-client.js';
 import type { SubscriptionDependencies } from './registry-dependencies.js';
 import { getInventoryView } from './inventory-snapshots.js';
 import { PulseApplicationError } from './errors.js';
@@ -244,7 +244,7 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
   const entries = [];
   for (const metricId of metricIds) {
     if (siteCovered(metricId)) {
-      entries.push({ metricId, subscriptions: view.site.records.filter(record => record.metricId === metricId), complete: true, canLoadMore: false }); continue;
+      entries.push({ metricId, subscriptions: reconcileSubscriptionFollowers(positives(metricId)), complete: true, canLoadMore: false }); continue;
     }
     // A mutation touched this metric after its evidence was chosen, so that evidence cannot be reported.
     const target = chosen.get(metricId);
@@ -254,7 +254,7 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
     const records = target.complete ? target.records : [...positives(metricId), ...target.records].slice(0, 2000);
     const hasEvidence = target.complete || records.length > 0;
     const canLoadMore = !target.complete && !target.terminal && target.pages < 20 && target.scanned < 2000;
-    entries.push({ metricId, subscriptions: hasEvidence ? records : null, complete: target.complete, canLoadMore, ...(!target.complete ? { diagnostic: { message: target.error instanceof Error ? target.error.message : MORE_FOLLOWERS } } : {}) });
+    entries.push({ metricId, subscriptions: hasEvidence ? reconcileSubscriptionFollowers(records) : null, complete: target.complete, canLoadMore, ...(!target.complete ? { diagnostic: { message: target.error instanceof Error ? target.error.message : MORE_FOLLOWERS } } : {}) });
   }
   assertCurrentView();
   const complete = entries.every(entry => entry.complete);

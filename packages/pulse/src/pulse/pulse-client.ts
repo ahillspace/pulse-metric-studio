@@ -926,46 +926,54 @@ function subscriptionLeaf(value: unknown, label: string): unknown[] | PulseContr
   return unsupportedContract(label, value);
 }
 
-// A targeted read may repeat a subscription across pages. Its ID identifies one recipient.
-function reconcileSubscriptionFollowers(records: SubscriptionRecord[]): SubscriptionRecord[] {
-  const seen = new Map<string, SubscriptionRecord['follower']>();
-  return records.filter(({ id, follower }) => {
-    if (!id) return true;
+// One subscription identifies one recipient across all pages of a metric.
+// Work on copies so combining incomplete reads never changes cached evidence.
+export function reconcileSubscriptionFollowers(records: SubscriptionRecord[]): SubscriptionRecord[] {
+  const seen = new Map<string, SubscriptionRecord>();
+  const result: SubscriptionRecord[] = [];
+  for (const record of records) {
+    const { id, follower } = record;
+    if (!id) {
+      result.push(record);
+      continue;
+    }
     const prior = seen.get(id);
     if (!prior) {
-      seen.set(id, follower);
-      return true;
+      const first = { ...record };
+      seen.set(id, first);
+      result.push(first);
+    } else if (prior.follower.id !== follower.id || prior.follower.type !== follower.type) {
+      prior.follower = { id: prior.follower.id, type: 'UNKNOWN' };
+      if (prior.follower.id !== follower.id) result.push({ ...record, follower: { id: follower.id, type: 'UNKNOWN' } });
     }
-    if (prior.id !== follower.id || prior.type !== follower.type) {
-      prior.type = 'UNKNOWN';
-      follower.type = 'UNKNOWN';
-    }
-    // Keep one row for the same subscription and recipient, even if a conflict appears later.
-    return prior.id !== follower.id;
-  });
+  }
+  return result;
 }
 
 function normalizeSubscriptionRecord(record: unknown, index: number, expectedMetricId?: string): SubscriptionRecord[] {
   if (!isRecord(record)) throw unsupportedContract(`subscription record ${index}`, record);
   const nestedSubscription = isRecord(record.subscription) ? record.subscription : undefined;
   const followers = subscriptionFollowers(record, nestedSubscription, index);
-  const subscriptionId = stringValue(
-    record.id
-    ?? record.subscription_id
-    ?? nestedSubscription?.id
-    ?? (record.subscriber_id && record.follower ? record.subscriber_id : undefined),
+  const subscriptionIds = new Set(
+    [record.id, record.subscription_id, nestedSubscription?.id]
+      .filter(value => value != null).map(stringValue),
   );
+  if (!subscriptionIds.size && record.subscriber_id && record.follower) subscriptionIds.add(stringValue(record.subscriber_id));
   const metric = firstRecord(record.metric);
   const ids = [record.metric_id, nestedSubscription?.metric_id, metric?.id, firstRecord(metric?.metadata)?.id];
   const metricId = expectedMetricId ?? stringValue(ids.find(value => value !== undefined));
   if (ids.some(value => value !== undefined && (!metricId || stringValue(value) !== metricId))) {
     throw new PulseContractError('Pulse subscription has conflicting or invalid metric identity.');
   }
-  return followers.map(follower => ({
-    ...(subscriptionId ? { id: subscriptionId } : {}),
-    ...(metricId ? { metricId } : {}),
-    follower,
-  }));
+  const [id] = subscriptionIds;
+  const identity = metricId ? { metricId } : {};
+  if (subscriptionIds.size > 1 || subscriptionIds.has('')) {
+    // Each claimed ID can collide with another row on a later page.
+    return [...subscriptionIds].flatMap(id => followers.map(follower => ({
+      ...identity, id, follower: { id: follower.id, type: 'UNKNOWN' as const },
+    })));
+  }
+  return followers.map(follower => ({ ...identity, ...(id ? { id } : {}), follower }));
 }
 
 // Retain each disputed ID as unknown so an unrelated recipient remains usable.
@@ -979,7 +987,7 @@ function subscriptionFollowers(
   let name = '';
   const addIds = (type: PulseFollowerType | undefined, ...values: unknown[]) => {
     for (const value of values) {
-      if (value === undefined) continue;
+      if (value == null) continue;
       ids.add(stringValue(value));
       if (type) types.add(type);
     }
@@ -1006,8 +1014,9 @@ function subscriptionFollowers(
     }
     name ||= stringValue(follower.name ?? follower.fullName ?? user?.name ?? user?.fullName ?? group?.name);
   }
-  if (!ids.size || ids.has('')) throw unsupportedContract(`subscription follower ${index}`, record);
-  if (ids.size > 1) return Array.from(ids, id => ({ id, type: 'UNKNOWN' }));
+  const malformed = ids.delete('');
+  if (!ids.size) throw unsupportedContract(`subscription follower ${index}`, record);
+  if (malformed || ids.size > 1) return Array.from(ids, id => ({ id, type: 'UNKNOWN' }));
   const [id] = ids;
   const [kind] = types;
   const type = types.size === 1 && (kind === 'USER' || kind === 'GROUP') ? kind : 'UNKNOWN';
