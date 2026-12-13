@@ -66,11 +66,11 @@ test('inventory diagnostics report list completeness and attribute only hydratio
 test('subscription diagnostics retain paging counts and metric identity without follower identities or query tokens', async () => {
   let calls = 0;
   globalThis.fetch = async () => Response.json({
-    subscriptions: [{ id: 'private-subscription', follower: { id: 'private-follower', type: 'USER', name: 'private-name' } }],
+    subscriptions: [{ id: `private-subscription-${calls}`, follower: { id: `private-follower-${calls}`, type: 'USER', name: 'private-name' } }],
     ...(calls++ === 0 ? { next_page_token: 'private-page-token' } : {}),
   });
   const { records, result } = capture(() => listSubscriptionsForMetric(session, metricId));
-  assert.equal((await result).length, 2);
+  assert.deepEqual((await result).map(row => row.id), ['private-subscription-0', 'private-subscription-1']);
   assert.deepEqual(records.filter((record) => record.event === 'tableau.subscriptions_page').map((record) => ({
     metricId: record.metricId, page: record.page, recordCount: record.recordCount, hasNextPage: record.hasNextPage,
   })), [
