@@ -116,7 +116,7 @@ export const FilterDimensionFieldSchema = z.object({
   table: z.string().optional(),
   role: z.literal('dimension'),
   dataType: z.literal('string'),
-  providerReference: z.unknown(),
+  providerReference: z.unknown().optional(),
 }).transform((field): FilterDimensionField => ({ ...field, providerReference: field.providerReference }));
 
 export const DimensionValuePageSchema: z.ZodType<DimensionValuePage> = z.object({

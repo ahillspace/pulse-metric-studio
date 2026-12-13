@@ -45,26 +45,45 @@ export interface TableauMutationJob {
   completed(count: number): void;
 }
 
-const jobs = new AsyncLocalStorage<TableauMutationJob>();
+/** Writes sent since the last pause, in one pacing sequence. */
+interface PacingSequence { sinceLastPause: number }
 
-/** Runs `work` as a mutation job; every Tableau request it makes belongs to the job. */
+interface RunningJob { readonly job: TableauMutationJob; readonly pacing: PacingSequence; readonly beforeWrite?: () => void }
+
+const jobs = new AsyncLocalStorage<RunningJob>();
+
+/**
+ * Runs `work` as a mutation job; every Tableau request it makes belongs to the job.
+ * All of the job's writes share one pacing sequence, so a job that moves from one
+ * kind of write to another (creates, then follows) still pauses after every block.
+ */
 export function runTableauMutationJob<T>(job: TableauMutationJob, work: () => Promise<T>): Promise<T> {
-  return jobs.run(job, work);
+  return jobs.run({ job, pacing: { sinceLastPause: 0 } }, work);
 }
 
 export function currentTableauMutationJob(): TableauMutationJob | undefined {
-  return jobs.getStore();
+  return jobs.getStore()?.job;
+}
+
+/** Recheck publication-specific authorization after the shared gate releases a write. */
+export function withTableauWriteCheck<T>(beforeWrite: () => void, work: () => Promise<T>): Promise<T> {
+  const running = jobs.getStore();
+  return running ? jobs.run({ ...running, beforeWrite }, work) : work();
+}
+
+export function checkTableauWrite(): void {
+  jobs.getStore()?.beforeWrite?.();
 }
 
 /** Progress reports for the current job; outside a job they do nothing. */
 export const tableauMutationProgress = {
-  total(count: number): void { jobs.getStore()?.total(count); },
-  completed(count = 1): void { if (count > 0) jobs.getStore()?.completed(count); },
+  total(count: number): void { jobs.getStore()?.job.total(count); },
+  completed(count = 1): void { if (count > 0) jobs.getStore()?.job.completed(count); },
 };
 
 /** Waits `ms`, or less when the current job stops first. */
 function pause(ms: number): Promise<void> {
-  const signal = jobs.getStore()?.signal;
+  const signal = jobs.getStore()?.job.signal;
   if (signal?.aborted) return Promise.resolve();
   return new Promise<void>((resolve) => {
     const finish = () => {
@@ -80,48 +99,52 @@ function pause(ms: number): Promise<void> {
 /**
  * Runs `worker` over `items` in blocks of {@link TABLEAU_MUTATION_BLOCK_SIZE},
  * waiting for every write in a block and then pausing before the next block.
- * Results keep input order. A stopped job or a local stop reported by
- * `isStopped` skips pauses only. Workers must report remaining items as
- * unsent without dispatching more writes.
+ * A new batch starts its own block after earlier writes in the same job.
+ * A local stop skips pauses. Workers still report unsent items in input order.
  */
 export async function runPacedMutationBlocks<T, R>(
   items: readonly T[],
   worker: (item: T, index: number) => Promise<R>,
   isStopped?: () => boolean,
 ): Promise<R[]> {
+  const sequence = jobs.getStore()?.pacing;
+  if (items.length && sequence?.sinceLastPause && !isStopped?.()) {
+    await pause(TABLEAU_MUTATION_BLOCK_PAUSE_MS);
+    sequence.sinceLastPause = 0;
+  }
   return new TableauMutationPacer().runBlocks(items, worker, isStopped);
 }
 
-/**
- * Shares one block limit across serial writes and groups of concurrent writes.
- * Await each call before starting the next.
- */
+/** Serial and concurrent writes share the current job's limit, or this pacer's own limit outside a job. */
 export class TableauMutationPacer {
-  private scheduled = 0;
-
-  private get pauseDue(): boolean {
-    return this.scheduled > 0 && this.scheduled % TABLEAU_MUTATION_BLOCK_SIZE === 0;
-  }
+  private readonly own = { sinceLastPause: 0 };
 
   async send<T>(write: () => Promise<T>): Promise<T> {
-    if (this.pauseDue) await pause(TABLEAU_MUTATION_BLOCK_PAUSE_MS);
-    this.scheduled++;
+    const sequence = jobs.getStore()?.pacing ?? this.own;
+    if (sequence.sinceLastPause >= TABLEAU_MUTATION_BLOCK_SIZE) {
+      await pause(TABLEAU_MUTATION_BLOCK_PAUSE_MS);
+      sequence.sinceLastPause = 0;
+    }
+    sequence.sinceLastPause++;
     return write();
   }
 
-  /** Like runPacedMutationBlocks, filling any space left by earlier writes first. */
+  /** Fill any space left by earlier serial writes before starting a new block. */
   async runBlocks<T, R>(
     items: readonly T[],
     worker: (item: T, index: number) => Promise<R>,
     isStopped?: () => boolean,
   ): Promise<R[]> {
+    const sequence = jobs.getStore()?.pacing ?? this.own;
     const results: R[] = [];
     while (results.length < items.length) {
-      if (this.pauseDue && !isStopped?.()) await pause(TABLEAU_MUTATION_BLOCK_PAUSE_MS);
+      if (sequence.sinceLastPause >= TABLEAU_MUTATION_BLOCK_SIZE) {
+        if (!isStopped?.()) await pause(TABLEAU_MUTATION_BLOCK_PAUSE_MS);
+        sequence.sinceLastPause = 0;
+      }
       const offset = results.length;
-      const space = TABLEAU_MUTATION_BLOCK_SIZE - this.scheduled % TABLEAU_MUTATION_BLOCK_SIZE;
-      const block = items.slice(offset, offset + space);
-      this.scheduled += block.length;
+      const block = items.slice(offset, offset + TABLEAU_MUTATION_BLOCK_SIZE - sequence.sinceLastPause);
+      sequence.sinceLastPause += block.length;
       results.push(...await Promise.all(block.map((item, index) => worker(item, offset + index))));
     }
     return results;

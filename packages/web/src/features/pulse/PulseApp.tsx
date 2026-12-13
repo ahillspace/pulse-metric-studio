@@ -118,6 +118,7 @@ export default function PulseApp() {
     } else if (session && !previousSession.current) setArea("Author");
     previousSession.current = Boolean(session);
     if (session && reachable) void useAuthor.getState().refreshCatalog();
+    if (reachable) void useAuthor.getState().checkPublication();
   }, [sessionOwnerKey(session), checked, reachable]);
   useEffect(() => {
     let available = true;

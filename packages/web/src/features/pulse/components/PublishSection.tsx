@@ -1,14 +1,18 @@
 import { createPortal } from "react-dom";
 import {
   activeEditor,
+  canRetryPublication,
   contextMatches,
   previewIsStale,
+  remainingFields,
   useAuthor,
 } from "../author/controller";
 import { useConnection } from "../connections/controller";
 import { useActivity } from "../activity/controller";
 import { PublicationResult } from "../author/PublicationResult";
 import { BusyLabel, Modal } from "./ui";
+import { sessionOwnerKey } from "../shell/session-events";
+import { JobProgress } from "../jobs/JobProgress";
 
 export function PublishSection({
   onActivity,
@@ -22,7 +26,7 @@ export function PublishSection({
   const latestReceipt = useActivity((state) =>
     entry?.receipt ? state.receiptById[entry.receipt.id] : undefined,
   );
-  if (!entry) return null;
+  if (!entry || (session && entry.publicationOwner && sessionOwnerKey(entry.publicationOwner) !== sessionOwnerKey(session))) return null;
   const connected = contextMatches(entry.record.context, session);
   const preview = entry.preview;
   const hasSelection =
@@ -30,10 +34,22 @@ export function PublishSection({
     Object.values(entry.document.slicers).some((slicer) => slicer.active);
   const stale = previewIsStale(entry);
   const receipt = latestReceipt ?? entry.receipt;
-  const groupUnavailable = entry.document.followMode === "group" && session?.groupCreation?.state !== "allowed";
-  const unconfirmed = Boolean(entry.publishCommandId) && !entry.publishBusy;
+  const groupUnavailable = (preview?.followMode ?? entry.document.followMode) === "group" && session?.groupCreation?.state !== "allowed";
   const checking = entry.publicationRecovery === "checking";
-  const busy = entry.publishBusy || checking;
+  const unconfirmed = Boolean(entry.pendingPublication) && (!entry.publishBusy || checking);
+  const retryable = canRetryPublication(entry);
+  const recoveryActions = (
+    <>
+      <button className="btn" disabled={entry.publishBusy || !connected}
+        onClick={() => void useAuthor.getState().checkPublication(entry.record.id, true)}>
+        Retire if unsubmitted
+      </button>
+      <button className="btn primary" disabled={entry.publishBusy} aria-label="Check publication result"
+        onClick={() => void useAuthor.getState().checkPublication()}>
+        <BusyLabel busy={checking} idle="Check publication result" active="Checking..." />
+      </button>
+    </>
+  );
   return (
     <section
       className="pulse-publication-settings"
@@ -49,7 +65,8 @@ export function PublishSection({
                 className="btn primary"
                 disabled={
                   entry.previewBusy ||
-                  busy ||
+                  entry.publishBusy ||
+                  (unconfirmed && !preview) ||
                   (!unconfirmed && (!connected || groupUnavailable || !hasSelection || entry.saveStatus === "conflict"))
                 }
                 onClick={() => void useAuthor.getState().reviewPublication()}
@@ -68,15 +85,24 @@ export function PublishSection({
         {!connected && (
           <p className="section-hint">Connect to Tableau to publish.</p>
         )}
-        {entry.publishError && (
+        {entry.publishError && !preview && (
           <p className="warning-banner" role="alert">
             {entry.publishError}
           </p>
         )}
-        {receipt && visible && (
+        {entry.pendingPublication && !preview && <>
+          <p role="status">{entry.publishNotice ?? "Check the saved publication request for its result."}</p>
+          <JobProgress job={entry.publishJob} onCancel={() => void useAuthor.getState().cancelPublish()} />
+          {recoveryActions}
+        </>}
+        {receipt && !entry.pendingPublication && !entry.receiptOpen && !preview && <button className="btn" onClick={() => useAuthor.getState().showReceipt()}>Last publication results</button>}
+        {receipt && entry.receiptOpen && visible && (
           <PublicationResult
             key={receipt.id}
             receipt={receipt}
+            notice={entry.publishNotice}
+            onReviewRemaining={connected && !entry.pendingPublication && !entry.publishBusy && [...remainingFields(receipt)].some(id => Object.hasOwn(entry.document.metrics, id))
+              ? () => void useAuthor.getState().reviewRemaining() : undefined}
             onClose={() => useAuthor.getState().closeReceipt()}
             onActivity={() => { useAuthor.getState().closeReceipt(); onActivity(); }}
           />
@@ -86,13 +112,13 @@ export function PublishSection({
         <Modal
           title={unconfirmed ? "Unconfirmed publication" : "Review publication"}
           onClose={
-            busy
+            entry.publishBusy
               ? undefined
               : () => useAuthor.getState().closePreview()
           }
           actions={
             <>
-              {!unconfirmed && (
+              {!entry.pendingPublication && (
                 <button
                   className="btn"
                   disabled={entry.publishBusy}
@@ -101,32 +127,24 @@ export function PublishSection({
                   Cancel
                 </button>
               )}
-              {(!unconfirmed || entry.publicationRecovery === "missing") && (
+              {(!unconfirmed || retryable) && (
                 <button
                   className={unconfirmed ? "btn" : "btn primary"}
                   disabled={
                     !connected ||
                     entry.publishBusy ||
-                    (!unconfirmed && (groupUnavailable || stale)) ||
+                    groupUnavailable ||
+                    stale ||
                     preview.issues.length > 0 ||
                     preview.metrics.length === 0
                   }
-                  onClick={() => void useAuthor.getState().publishReviewed()}
+                  onClick={() => void useAuthor.getState().publishReviewed(unconfirmed ? "retry" : undefined)}
                   aria-label={unconfirmed ? "Retry publication" : "Publish reviewed draft"}
                 >
                   <BusyLabel busy={entry.publishBusy} idle={unconfirmed ? "Retry publication" : "Publish metrics"} active="Publishing..." />
                 </button>
               )}
-              {unconfirmed && (
-                <button
-                  className="btn primary"
-                  disabled={checking}
-                  aria-label="Check publication result"
-                  onClick={() => void useAuthor.getState().checkPublication()}
-                >
-                  <BusyLabel busy={checking} idle="Check publication result" active="Checking..." />
-                </button>
-              )}
+              {unconfirmed && recoveryActions}
             </>
           }
         >
@@ -177,7 +195,7 @@ export function PublishSection({
               {preview.digestAudience ? ` for ${preview.digestAudience}` : ""}.
             </p>
           )}
-          {preview.followMode === "group" && groupUnavailable && !unconfirmed && <p className="warning-banner" role="alert">
+          {preview.followMode === "group" && groupUnavailable && (!unconfirmed || retryable) && <p className="warning-banner" role="alert">
             {session?.groupCreation?.message ?? "Group creation permission is not verified."} Close this review and choose Follow me or No follow, or verify group creation permission.
           </p>}
           {preview.followMode === "self" && <p>Follow these metrics as {preview.selfRecipient?.name ?? "the publishing Tableau account"}.
@@ -194,25 +212,31 @@ export function PublishSection({
               </ul>
             </div>
           )}
-          {stale && !entry.publishCommandId && (
+          {stale && (
             <p className="warning-banner" role="alert">
-              Your configuration changed. Close this review and publish again to
-              review the current metrics.
+              {entry.pendingPublication
+                ? "Your configuration changed. Check this submission or retire it if unsubmitted before reviewing the current metrics."
+                : "Your configuration changed. Close this review and publish again to review the current metrics."}
             </p>
           )}
-          {entry.publishError && (
+          {entry.publishError && <p className="warning-banner" role="alert">{entry.publishError}</p>}
+          {entry.publishNotice && <p role="status">{entry.publishNotice}</p>}
+          {retryable && (
             <p className="warning-banner" role="alert">
-              {entry.publishError}
-              {entry.publicationRecovery === "missing" && (
-                <> Retrying can create these definitions in Tableau using the original review.
-                  {!connected && " Reconnect to retry."}</>
-              )}
+              Retrying can create these definitions in Tableau using the original review.
+              {!connected && " Reconnect to check this submission."}
             </p>
           )}
-          {entry.publishBusy && (
+          {entry.publishBusy && !checking && !entry.publishJob?.throttled && (
             <p role="status">
               Publishing metrics. Results will appear in Activity.
             </p>
+          )}
+          {entry.publishBusy && (
+            <JobProgress
+              job={entry.publishJob}
+              onCancel={() => void useAuthor.getState().cancelPublish()}
+            />
           )}
         </Modal>
       )}

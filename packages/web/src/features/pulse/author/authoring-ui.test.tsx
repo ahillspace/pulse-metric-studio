@@ -4,9 +4,9 @@ import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { PULSE_TEXT_LIMITS } from "@pulse-metric-studio/shared";
+import { PULSE_TEXT_LIMITS, type PulsePublicationAttempt } from "@pulse-metric-studio/shared";
 import { catalog, draft, receipt, session } from "../testing/fixtures";
-import { pulseApi, PulseApiError } from "../api/client";
+import { pulseApi } from "../api/client";
 import { PublishSection } from "../components/PublishSection";
 import { ChatPanel } from "../components/ChatPanel";
 import { useConnection } from "../connections/controller";
@@ -21,7 +21,7 @@ import {
   resolveDatasourceListKey,
 } from "../datasource-picker-actions";
 
-test("checking an unconfirmed result reads the receipt and only an explicit retry can publish", async (t) => {
+test("checking an unconfirmed result reads the saved attempt and only an explicit retry can publish", async (t) => {
   const originalAuthor = useAuthor.getState();
   const originalConnection = useConnection.getState();
   const globals = ["document", "window", "HTMLElement"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
@@ -40,6 +40,7 @@ test("checking an unconfirmed result reads the receipt and only an explicit retr
   Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: class {} });
   const record = draft();
   const writes: string[] = [], reads: string[] = [];
+  let saved: PulsePublicationAttempt | null = null;
   const local = createAuthorController({
     ...pulseApi,
     readDraft: async () => record,
@@ -48,14 +49,15 @@ test("checking an unconfirmed result reads the receipt and only an explicit retr
       metrics: [{ ...receipt().items[0].summary, name: "Sales", description: "" }],
       digestAudience: "", followMode: "none", issues: [],
     }),
+    preparePublication: async (draftId, request) => saved = { draftId, request, state: "prepared" },
+    readPublication: async (_draftId, _owner, commandId) => {
+      if (commandId) reads.push(commandId);
+      return saved;
+    },
     publish: async (_id, { commandId }) => {
       writes.push(commandId);
       if (writes.length > 1) return { ...receipt(commandId), publishing: true, finishedAt: null };
       throw new Error("Lost response");
-    },
-    readReceipt: async (id) => {
-      reads.push(id);
-      throw new PulseApiError("Publication receipt not found.", 404, "receipt_not_found");
     },
   }, async () => ({ catalog: catalog() }), () => session);
   await local.getState().openDraft(record.id);
@@ -73,7 +75,7 @@ test("checking an unconfirmed result reads the receipt and only an explicit retr
   await click("Publish reviewed draft");
   await click("Check publication result");
   assert.equal(writes.length, 1);
-  assert.deepEqual(reads, [writes[0]]);
+  assert.deepEqual(reads, [writes[0], writes[0]], "the lost response and the explicit check both look up the original attempt");
   assert.match(JSON.stringify(view!.toJSON()), /Retrying can create/);
   await click("Close dialog");
   assert.equal(view!.root.findAllByProps({ role: "dialog" }).length, 0);
@@ -81,14 +83,15 @@ test("checking an unconfirmed result reads the receipt and only an explicit retr
   await click("Check publication result");
   await click("Retry publication");
   assert.deepEqual(writes, [writes[0], writes[0]]);
-  assert.equal(local.getState().entries.a.publishCommandId, writes[0], "the original request is still running");
+  assert.equal(local.getState().entries.a.pendingPublication?.commandId, writes[0], "the original request is still running");
+  assert.equal(view!.root.findAllByProps({ "aria-label": "Retry publication" }).length, 0);
   await click("Close dialog");
 });
 
 test("oversized assistant text stays editable and blocks both Send and form submission", async (t) => {
   const originalAuthor = useAuthor.getState();
   const originalConnection = useConnection.getState();
-  const local = createAuthorController({ ...pulseApi, readDraft: async () => draft() },
+  const local = createAuthorController({ ...pulseApi, readDraft: async () => draft(), readPublication: async () => null },
     async () => ({ catalog: catalog() }), () => session);
   let view: ReactTestRenderer | undefined;
   t.after(() => {

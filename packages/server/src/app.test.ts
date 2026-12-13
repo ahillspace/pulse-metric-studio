@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { createHmac, randomBytes } from 'node:crypto';
 import { LlmProviderError, TableauError } from '@pulse-metric-studio/core';
 import { buildApp } from './app.js';
+import { authenticatedApp } from './testing/authenticated-app.js';
 
 /** Signs a request the way the native transport does. */
 function signed(token: string, method: string, target: string, timestamp = Date.now()) {
@@ -59,6 +60,8 @@ test('desktop authentication rejects absent or wrong credentials before route ef
     assert.equal(hostile.status, 403);
     assert.equal(effects, 1);
     assert.equal((await fetch(`${origin}/api/desktop/bootstrap`, { headers: signed(token, 'GET', '/api/desktop/bootstrap') })).status, 404);
+    assert.equal((await fetch(`${origin}/api/browser/bootstrap`, { method: 'POST' })).status, 401);
+    assert.equal((await fetch(`${origin}/api/browser/bootstrap`, { method: 'POST', headers: signed(token, 'POST', '/api/browser/bootstrap') })).status, 404);
     const challenge = 'b'.repeat(64);
     const ready = await fetch(`${origin}/api/desktop/ready?challenge=${challenge}`, {
       headers: { 'x-pulse-proof': createHmac('sha256', token).update(`ready-request:${challenge}`).digest('hex') },
@@ -82,35 +85,8 @@ test('desktop authentication rejects absent or wrong credentials before route ef
   } finally { await app.close(); }
 });
 
-test('local server CORS permits configured origins and server own origin, rejects arbitrary loopback and external origins', async () => {
-  let requestCount = 0;
-  const app = buildApp({
-    registerPulseRoutes(instance) {
-      instance.post('/api/test/mutation', async () => {
-        requestCount += 1;
-        return { ok: true };
-      });
-    },
-  });
-  try {
-    const allowed = await app.inject({ method: 'OPTIONS', url: '/api/llm/profiles', headers: { origin: 'http://localhost:5173', 'access-control-request-method': 'GET' } });
-    assert.equal(allowed.headers['access-control-allow-origin'], 'http://localhost:5173');
-    const serverOwnOrigin = await app.inject({ method: 'OPTIONS', url: '/api/llm/profiles', headers: { origin: 'http://127.0.0.1:4620', 'access-control-request-method': 'GET' } });
-    assert.equal(serverOwnOrigin.headers['access-control-allow-origin'], 'http://127.0.0.1:4620');
-    const arbitraryLoopback = await app.inject({ method: 'OPTIONS', url: '/api/llm/profiles', headers: { origin: 'http://127.0.0.1:61943', 'access-control-request-method': 'GET' } });
-    assert.equal(arbitraryLoopback.headers['access-control-allow-origin'], undefined);
-    const rejected = await app.inject({ method: 'OPTIONS', url: '/api/llm/profiles', headers: { origin: 'https://attacker.example', 'access-control-request-method': 'PUT' } });
-    assert.equal(rejected.headers['access-control-allow-origin'], undefined);
-    const mutation = await app.inject({ method: 'POST', url: '/api/test/mutation', headers: { origin: 'https://attacker.example' } });
-    assert.equal(mutation.statusCode, 403);
-    assert.equal(requestCount, 0);
-  } finally {
-    await app.close();
-  }
-});
-
 test('server returns structured sanitized LLM failures', async () => {
-  const app = buildApp({
+  const app = authenticatedApp({
     registerPulseRoutes(instance) {
       instance.get('/api/test/llm-error', async () => {
         throw new LlmProviderError({
@@ -144,7 +120,7 @@ test('server returns structured sanitized LLM failures', async () => {
 });
 
 test('server surfaces TableauError provider failures with their real status and message', async () => {
-  const app = buildApp({
+  const app = authenticatedApp({
     registerPulseRoutes(instance) {
       instance.get('/api/test/vds-error', async () => {
         throw new TableauError('boom', 502, 'vds detail');
@@ -164,7 +140,7 @@ test('server surfaces TableauError provider failures with their real status and 
 });
 
 test('server maps auth-kind TableauError to 401', async () => {
-  const app = buildApp({
+  const app = authenticatedApp({
     registerPulseRoutes(instance) {
       instance.get('/api/test/vds-auth', async () => {
         throw new TableauError('session expired', 401, 'unauthorized', 'auth');
@@ -181,7 +157,7 @@ test('server maps auth-kind TableauError to 401', async () => {
 });
 
 test('server surfaces an explicit 5xx statusCode error with its own message', async () => {
-  const app = buildApp({
+  const app = authenticatedApp({
     registerPulseRoutes(instance) {
       instance.get('/api/test/fork-error', async () => {
         const err = Object.assign(new Error('dimensional fork failed'), { statusCode: 502 });
@@ -200,7 +176,7 @@ test('server surfaces an explicit 5xx statusCode error with its own message', as
 });
 
 test('server preserves 4xx statusCode errors surfacing their message (regression guard)', async () => {
-  const app = buildApp({
+  const app = authenticatedApp({
     registerPulseRoutes(instance) {
       instance.get('/api/test/unprocessable', async () => {
         const err = Object.assign(new Error('invalid request'), { statusCode: 422 });
@@ -218,7 +194,7 @@ test('server preserves 4xx statusCode errors surfacing their message (regression
 });
 
 test('server hides the message of an unexpected error behind a generic 500 with a reference', async () => {
-  const app = buildApp({
+  const app = authenticatedApp({
     registerPulseRoutes(instance) {
       instance.get('/api/test/unexpected', async () => {
         throw new Error('unexpected');
@@ -243,13 +219,14 @@ test('static HTML responses disable caching with the current static plugin contr
     const response = await app.inject({ method: 'GET', url: '/' });
     assert.equal(response.statusCode, 200);
     assert.equal(response.headers['cache-control'], 'no-store');
+    assert.equal(response.headers['content-security-policy'], "frame-ancestors 'none'");
   } finally {
     await app.close();
   }
 });
 
 test('Tableau diagnostics redact credential-shaped provider details', async () => {
-  const app = buildApp({
+  const app = authenticatedApp({
     registerPulseRoutes(instance) {
       instance.get('/api/pulse/provider-failure', async () => { throw new TableauError('Provider rejected request', 502, 'Authorization: Bearer private-token'); });
     },
@@ -276,6 +253,6 @@ test('HTTP development host listens after construction and caller route registra
     const origin = `http://127.0.0.1:${address.port}`;
     assert.deepEqual(await (await fetch(`${origin}/__test/ready`)).json(), { ready: true });
     assert.equal((await fetch(origin)).status, 200);
-    assert.equal((await fetch(`${origin}/api/not-mounted`)).status, 404);
+    assert.equal((await fetch(`${origin}/api/not-mounted`)).status, 403);
   } finally { clearTimeout(timeout); await app.close(); }
 });

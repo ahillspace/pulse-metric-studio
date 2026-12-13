@@ -243,8 +243,21 @@ function publicationDisplayContext(db: Db): void {
     ALTER TABLE pulse_publish_runs ADD COLUMN site_content_url TEXT;
   `);
 }
+function publicationCommandIdentity(db: Db): void {
+  db.exec(`
+    ALTER TABLE pulse_publish_runs ADD COLUMN draft_id TEXT;
+    ALTER TABLE pulse_publish_runs ADD COLUMN expected_revision INTEGER;
+    ALTER TABLE pulse_publish_runs ADD COLUMN preview_fingerprint TEXT;
+    ALTER TABLE pulse_publish_runs ADD COLUMN stage TEXT NOT NULL DEFAULT 'admitted'
+      CHECK(stage IN ('prepared','preparing','rejected','admitted'));
+    ALTER TABLE pulse_publish_runs ADD COLUMN rejection TEXT;
+    CREATE INDEX pulse_publish_draft_user ON pulse_publish_runs(draft_id,user_id);
+    CREATE TABLE pulse_retired_commands (id TEXT PRIMARY KEY NOT NULL, request_hash TEXT) WITHOUT ROWID;
+  `);
+}
 registerDbMigrations('pulse', [
   { version: 1, migrate },
   { version: 2, migrate: retireLegacyDrafts },
   { version: 3, migrate: publicationDisplayContext },
+  { version: 4, migrate: publicationCommandIdentity },
 ]);

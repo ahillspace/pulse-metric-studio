@@ -168,52 +168,45 @@ test('replaceCredential API with encrypted fallback requires explicit consent an
   assert.equal(body.operationId, OPERATION_ID);
 });
 
-test('retries a lost create response with the same idempotency key and credential reference', async () => {
-  const requestBodies: string[] = [];
-  const api = createTableauConnectionsApi(async (_input, init) => {
-    requestBodies.push(String(init?.body));
-    if (requestBodies.length === 1) throw new TypeError('response lost');
-    return successfulOsMutationResponse('credential-ref-1');
-  }, () => OPERATION_ID);
-
-  const result = await api.connect({
-    serverUrl: 'https://example.online.tableau.com',
-    siteContentUrl: 'example-site',
-    patName: 'desktop-pat',
-    storageKind: 'os',
-    credentialRef: 'credential-ref-1',
-  });
-
-  assert.equal(result.connection.credentialRef, 'credential-ref-1');
-  assert.equal(requestBodies.length, 2);
-  assert.equal(requestBodies[0], requestBodies[1]);
-  assert.deepEqual(JSON.parse(requestBodies[0]), {
-    serverUrl: 'https://example.online.tableau.com',
-    siteContentUrl: 'example-site',
-    patName: 'desktop-pat',
-    storageKind: 'os',
-    credentialRef: 'credential-ref-1',
-    operationId: OPERATION_ID,
-  });
+test('lost credential writes look up their original outcome without replaying the mutation', async () => {
+  for (const kind of ['connect', 'replace'] as const) {
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const storage = { storageKind: 'os', credentialRef: 'new-ref' } as const;
+    const api = createTableauConnectionsApi(async (url, init) => {
+      calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+      if (calls.length === 1) throw new TypeError('lost response');
+      return jsonResponse({ status: 'committed', connection: { id: 'connection', ...storage } });
+    }, () => OPERATION_ID);
+    const result = kind === 'connect'
+      ? await api.connect({ ...storage, serverUrl: 'https://example.test', siteContentUrl: '', patName: 'name' })
+      : await api.replaceCredential('connection', storage);
+    assert.equal(result.connection.credentialRef, 'new-ref');
+    assert.equal(result.session, null);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].body.operationId, OPERATION_ID);
+    assert.deepEqual(calls[1], { url: '/api/tableau/connections/reconcile',
+      body: { operationId: OPERATION_ID, kind, ...(kind === 'replace' ? { connectionId: 'connection' } : {}), credentialRef: 'new-ref' } });
+  }
 });
 
-test('retries a lost replacement response with the same idempotency key and credential reference', async () => {
-  const requestBodies: string[] = [];
-  const api = createTableauConnectionsApi(async (_input, init) => {
-    requestBodies.push(String(init?.body));
-    if (requestBodies.length === 1) throw new TypeError('response lost');
-    return successfulOsMutationResponse('credential-ref-new');
+test('a missing outcome after a lost response retains the credential while admission is uncertain', async () => {
+  const calls: string[] = [];
+  const api = createTableauConnectionsApi(async url => {
+    calls.push(String(url));
+    if (calls.length === 1) throw new TypeError('lost response');
+    return jsonResponse({ status: 'not_committed' });
   }, () => OPERATION_ID);
+  await assert.rejects(api.replaceCredential('connection', { storageKind: 'os', credentialRef: 'new-ref' }),
+    error => error instanceof CredentialMutationError && !canCompensateStagedCredential(error));
+  assert.deepEqual(calls, ['/api/tableau/connections/connection/credential', '/api/tableau/connections/reconcile']);
+});
 
-  await api.replaceCredential('connection-1', {
-    storageKind: 'os',
-    credentialRef: 'credential-ref-new',
-    patName: 'desktop-pat',
-  });
-
-  assert.equal(requestBodies.length, 2);
-  assert.equal(requestBodies[0], requestBodies[1]);
-  assert.equal(JSON.parse(requestBodies[0]).operationId, OPERATION_ID);
+test('lost encrypted credential mutation reports uncertainty after one delivery', async () => {
+  let attempts = 0;
+  const api = createTableauConnectionsApi(async () => { attempts++; throw new TypeError('lost response'); });
+  await assert.rejects(api.replaceCredential('connection', { storageKind: 'encrypted', explicitFallback: true, patSecret: 'fixture' }),
+    error => error instanceof CredentialMutationError && !canCompensateStagedCredential(error));
+  assert.equal(attempts, 1);
 });
 
 test('permits compensation only after the server confirms rejection', async () => {
@@ -333,27 +326,6 @@ test('isTauriRuntime detects Tauri environment', () => {
     global.window = originalWindow;
   }
 });
-
-function successfulOsMutationResponse(credentialRef: string): Response {
-  return new Response(JSON.stringify({
-    ok: true,
-    connection: {
-      id: OPERATION_ID,
-      label: 'Tableau Cloud',
-      serverUrl: 'https://example.online.tableau.com',
-      siteContentUrl: 'example-site',
-      patName: 'desktop-pat',
-      storageKind: 'os',
-      credentialRef,
-    },
-    session: {
-      serverUrl: 'https://example.online.tableau.com',
-      siteContentUrl: 'example-site',
-      siteId: 'site-id',
-      userId: 'user-id',
-    },
-  }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-}
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {

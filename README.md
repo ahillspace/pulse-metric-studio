@@ -52,16 +52,27 @@ Run the install command to enable updates when no channel is recorded.
 <details>
 <summary>Installing by hand from the Releases page</summary>
 
-Download the latest build from [Releases](../../releases/latest): `Pulse-Metric-Studio_*_x64-setup.exe` on Windows, or the `Pulse-Metric-Studio_*.dmg` for your Mac.
+Choose the installer for your computer on the [latest release page](https://github.com/ahillspace/pulse-metric-studio/releases/latest).
+
+| Computer | Installer filename ending |
+| --- | --- |
+| Windows 11 (x64) | `_x64-setup.exe` or `_x64_en-US.msi` |
+| Mac with Apple silicon | `_aarch64.dmg` |
+| Mac with an Intel processor | `_x64.dmg` |
+
+To verify a manual download, compare its SHA-256 hash with the entry for that filename in the same release's `checksums.txt`.
+On Windows, use `Get-FileHash` with the downloaded file path in PowerShell.
+On macOS, use `shasum -a 256` with the downloaded file path in Terminal.
 
 Default build configuration uses ad-hoc macOS signing and has no Windows signing configuration.
 Browser downloads can show operating-system trust prompts.
 The one-command installer downloads without a browser and records the update channel.
 Operating-system trust prompts still depend on the signing, quarantine, and local policy of the installed artifact.
 
-- Windows SmartScreen: click "More info", then "Run anyway".
-- macOS "unidentified developer": right-click Pulse Metric Studio in Applications, choose Open, and confirm.
-- macOS "Pulse Metric Studio is damaged and can't be opened": that is the download's quarantine flag, not real damage. Clear it once with `xattr -dr com.apple.quarantine "/Applications/Pulse Metric Studio.app"`.
+- If Windows SmartScreen warns about an unrecognized app, verify the download before choosing **More info** and **Run anyway**.
+- If macOS says it cannot verify the developer, verify the download and follow [Apple's instructions for opening an app from an unidentified developer](https://support.apple.com/en-us/102445).
+- If macOS says the app is damaged, discard that copy and download it again from the release page.
+  If the warning persists after you verify the new download, leave the app closed and [report the issue](https://github.com/ahillspace/pulse-metric-studio/issues).
 
 </details>
 
@@ -84,12 +95,15 @@ Operating-system trust prompts still depend on the signing, quarantine, and loca
 - Local providers inherit native instructions, tools, skills, hooks, plugins, and MCP servers unless your launch options change them.
   Tool actions take effect directly, outside app proposal review, publication receipts, and undo.
 - Drafts, settings, and publication receipts live in your user profile: `~/Library/Application Support/com.ahillspace.pulsemetricstudio/` on macOS, `%APPDATA%\com.ahillspace.pulsemetricstudio\` on Windows.
-- The app's backend only listens on `127.0.0.1` and accepts requests signed by its own window.
+- The desktop backend listens on `127.0.0.1` and requires requests signed by the native app.
+  In browser development, the local app obtains a temporary, in-memory credential for API requests.
 - A provider can mint short-lived tokens with a credential command; the first time a new command runs, the app shows the exact command and asks you to allow it. Saved commands are never shown again in Settings, because their arguments can contain secrets.
 - The backend trusts your operating system's certificate store so that corporate TLS inspection works, which means any root certificate your system trusts can inspect Tableau and AI traffic.
-- The app sends datasource field names, captions, types, and calculated-field formulas to the AI provider, without querying row data for the prompt.
+- **The app supplies datasource metadata, not underlying data rows, to the AI authoring prompt.**
+  VizQL Data Service (VDS) field metadata feeds the catalog, which supplies field names, captions, types, and calculated-field formulas.
+  VDS data queries for dimension values, counts, and filter validation are constructed and executed deterministically by application code; those queries and their results are not added to the assistant's context.
   The assistant also receives your conversation, pasted content, and current draft context.
-  Local agents can retrieve additional data through tools and include it in requests to their provider.
+  Local agents can independently retrieve additional data through their configured tools and include it in requests to their provider.
 
 ### Configure a local CLI
 

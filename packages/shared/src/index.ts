@@ -1,3 +1,4 @@
+export * from "./browser-auth.js";
 export * from './pulse-enums.js';
 export * from './field-catalog.js';
 export * from './tableau-contracts.js';

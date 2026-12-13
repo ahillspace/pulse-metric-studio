@@ -6,10 +6,13 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react()],
     server: {
+      strictPort: true,
+      cors: false,
+      headers: { 'Content-Security-Policy': "frame-ancestors 'none'" },
       proxy: {
         '/api': {
           target: env.PULSE_METRIC_STUDIO_API_PROXY_TARGET || 'http://127.0.0.1:4620',
-          changeOrigin: true,
+          changeOrigin: false,
         },
       },
     },

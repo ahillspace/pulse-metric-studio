@@ -1,6 +1,9 @@
+import { useTestBrowserSession } from '../../test/browser-session';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { api, extractErrorMessage } from './client.js';
+
+useTestBrowserSession();
 
 test('reconciliation requests non-restoring status while normal initialization still restores', async (t) => {
   const original = globalThis.fetch;

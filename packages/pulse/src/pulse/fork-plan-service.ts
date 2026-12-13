@@ -34,6 +34,7 @@ import {
   queryPulseDimensionValues,
   type PulseExactMetric,
 } from './pulse-client.js';
+import { metricIdentityConflict } from './metric-facts.js';
 
 const PROVIDER_CONCURRENCY = 5;
 const providerFailureCount = Symbol('providerFailureCount');
@@ -242,14 +243,14 @@ export class PulseForkPlanService {
         const creationStatus = response.created ? 'created' as const : 'existing' as const;
         const raw = response.raw;
         const providerMetric = isRecord(raw) && isRecord(raw.metric) ? raw.metric as PulseExactMetric : undefined;
-        // The write is confirmed, but only matching identities may bind the result to a definition for inventory and deletion.
-        const matches = !providerMetric || matchesDestinationIdentity(providerMetric, response.metricId, source, capturedSiteId, specification.measurement_period);
-        const metric = exactMetricVariant(response.metricId, {}, { ...(matches ? providerMetric : {}), specification });
-        return {
-          sourceMetricId: source.metricId,
-          ...(matches ? { definitionId: source.definitionId } : { reconciliationStatus: 'failed' as const }),
-          status: creationStatus, creationStatus, sent: true, metricId: response.metricId, metric, requestedSpecification: specification,
+        const evidence = { sourceMetricId: source.metricId, status: creationStatus, creationStatus, sent: true, metricId: response.metricId, requestedSpecification: specification };
+        const conflict = providerMetric && destinationConflict(providerMetric, response.metricId, source, capturedSiteId, specification.measurement_period);
+        if (conflict) return {
+          ...evidence, reconciliationStatus: 'failed',
+          error: `Tableau returned conflicting ${conflict}. Refresh metrics to reconcile this destination before managing it.`,
         };
+        const metric = exactMetricVariant(response.metricId, {}, { ...providerMetric, specification });
+        return { ...evidence, definitionId: source.definitionId, metric };
 
       } catch (error) {
         if (error instanceof TableauError && error.kind === 'auth')
@@ -559,20 +560,22 @@ function summarizeResults(
   return summary;
 }
 
-function matchesDestinationIdentity(
+function destinationConflict(
   metric: PulseExactMetric,
   metricId: string,
   source: ResolvedSource,
   siteId: string,
   requestedPeriod: unknown,
-): boolean {
-  const matches = (expected: string, ...ids: unknown[]) => ids.every(id => id === undefined || id === expected);
-  return matches(metricId, metric.id, metric.metadata?.id)
-    && matches(source.definitionId, metric.definition_id, metric.specification_reference?.definition_id, metric.definition?.metadata?.id)
-    && matches(siteId, metric.site_id, metric.site?.id)
-    && [metric.specification, metric.metric_specification].every(specification =>
-      !isRecord(specification?.datasource) || matches(source.datasourceLuid, specification.datasource.id))
-    && measurementPeriodsAgree(requestedPeriod, metric.specification?.measurement_period, metric.metric_specification?.measurement_period);
+): string | undefined {
+  const identity = metricIdentityConflict(metric, metricId, source.definitionId, siteId);
+  if (identity) return `${identity} identity`;
+  const specifications = [metric.specification, metric.metric_specification];
+  for (const datasource of specifications.map(specification => specification?.datasource)) {
+    if (isRecord(datasource) && datasource.id !== undefined && datasource.id !== source.datasourceLuid) return 'datasource identity';
+  }
+  if (!measurementPeriodsAgree(requestedPeriod, ...specifications.map(specification => specification?.measurement_period))) {
+    return 'measurement periods';
+  }
 }
 
 // An inherited period can be incomplete, so check supplied values across all three sources.

@@ -7,7 +7,7 @@ import { after, afterEach, test } from 'node:test';
 const dataDir = mkdtempSync(join(tmpdir(), 'pulse-local-throttle-'));
 process.env.PULSE_METRIC_STUDIO_DATA_DIR = dataDir;
 const { clearSession, closeDb, getSessionContext, saveConnection, setSession, tableauFetch } = await import('@pulse-metric-studio/core');
-const { buildApp } = await import('./app.js');
+const { authenticatedApp } = await import('./testing/authenticated-app.js');
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; clearSession(); });
 after(() => { closeDb(); rmSync(dataDir, { recursive: true, force: true }); });
@@ -21,7 +21,7 @@ test('local cooldown status is owner fenced, performs zero Tableau calls, and ke
   let sends = 0;
   globalThis.fetch = async () => { sends++; return Response.json({}, { status: 429, headers: { 'retry-after': '36' } }); };
   const lines: string[] = [];
-  const app = buildApp({ registerPulseRoutes(instance) {
+  const app = authenticatedApp({ registerPulseRoutes(instance) {
     instance.post('/api/pulse/metrics/fixture', async () => { await tableauFetch(session, '/api/-/pulse/metrics/fixture', { timeoutMs: 100 }); return {}; });
   } }, { logStream: { write: line => { lines.push(line); } } });
   try {

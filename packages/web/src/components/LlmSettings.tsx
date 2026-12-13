@@ -25,8 +25,8 @@ async function request<T>(url: string, method = 'GET', body?: unknown): Promise<
 const llmApi = {
   status: () => request<LlmStatusResponse>('/api/llm/status'),
   profiles: () => request<{ profiles: LlmProfilePublic[] }>('/api/llm/profiles'),
-  setupModels: (protocol: LlmProtocol, command: string) => request<LlmModelCatalogResponse>(`/api/llm/setup/${encodeURIComponent(protocol)}/models?command=${encodeURIComponent(command)}`),
-  setupStatus: (protocol: LlmProtocol, command: string) => request<SetupStatus>(`/api/llm/setup/${encodeURIComponent(protocol)}/status?command=${encodeURIComponent(command)}`),
+  setupModels: (protocol: LlmProtocol, command: string) => request<LlmModelCatalogResponse>(`/api/llm/setup/${encodeURIComponent(protocol)}/models`, 'POST', { command }),
+  setupStatus: (protocol: LlmProtocol, command: string) => request<SetupStatus>(`/api/llm/setup/${encodeURIComponent(protocol)}/status`, 'POST', { command }),
   save: (id: string, profile: Record<string, unknown>) => request<LlmProfilePublic>(`/api/llm/profiles/${encodeURIComponent(id)}`, 'PUT', profile),
   remove: (id: string) => request<{ ok: true }>(`/api/llm/profiles/${encodeURIComponent(id)}`, 'DELETE'),
   test: (id: string) => request<LlmProviderStatus>(`/api/llm/profiles/${encodeURIComponent(id)}/test`, 'POST', {}),

@@ -13,6 +13,11 @@ import {
 import type { MetricSelection } from "./index.js";
 import type { Op } from "./ops.js";
 
+/** Tableau conclusively rejected this attempt because the definition already exists. */
+export function isPulseDuplicateDefinition(status: number | undefined, providerCode: string | undefined): boolean {
+  return status === 409 && providerCode === '409902';
+}
+
 /** Unresolved remote effects must remain available for review and recovery. */
 export function pulseReceiptHasUncertainty(
   receipt: PulsePublishReceipt,

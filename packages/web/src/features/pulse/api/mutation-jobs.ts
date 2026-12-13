@@ -38,11 +38,21 @@ export async function mutationJobRequest(
   owner: SessionOwner | null,
   observe?: MutationJobObserver,
 ): Promise<MutationJobResult> {
-  let result = await read(await desktopFetch(ownedPulseUrl(path, owner), {
+  const result = await read(await desktopFetch(ownedPulseUrl(path, owner), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   }));
+  return pollMutationJob(result, owner, observe);
+}
+
+/** Reconnects to an existing job using only status reads. */
+export async function readMutationJob(id: string, owner: SessionOwner, observe?: MutationJobObserver) {
+  const result = await read(await desktopFetch(ownedPulseUrl(`/api/pulse/jobs/${encodeURIComponent(id)}`, owner)));
+  return pollMutationJob(result, owner, observe);
+}
+
+async function pollMutationJob(result: MutationJobResult, owner: SessionOwner | null, observe?: MutationJobObserver) {
   let job = acceptedJob(result);
   let failures = 0;
   while (job) {

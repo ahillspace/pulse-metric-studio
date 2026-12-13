@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { config, tableauFetch } from '@pulse-metric-studio/core';
-import { buildApp } from './app.js';
+import { authenticatedApp } from './testing/authenticated-app.js';
 
 function capture() {
   const lines: string[] = [];
@@ -14,7 +14,7 @@ function capture() {
 
 test('API completion keeps status, timing and a server-generated request ID without query, headers or bodies', async () => {
   const logs = capture();
-  const app = buildApp({ registerPulseRoutes(instance) {
+  const app = authenticatedApp({ registerPulseRoutes(instance) {
     instance.post('/api/pulse/metrics', async () => ({ result: 'PRIVATE_RESPONSE' }));
   } }, { logStream: logs.stream });
   try {
@@ -35,7 +35,7 @@ test('API completion keeps status, timing and a server-generated request ID with
 
 test('API completion applies central redaction to route parameters and unmatched paths', async () => {
   const logs = capture();
-  const app = buildApp({ registerPulseRoutes(instance) {
+  const app = authenticatedApp({ registerPulseRoutes(instance) {
     instance.get('/api/pulse/metrics/:id', async () => ({ ok: true }));
   } }, { logStream: logs.stream });
   try {
@@ -51,24 +51,22 @@ test('API completion applies central redaction to route parameters and unmatched
 
 test('successful readiness polls are quiet while failed polls retain their diagnostic completion', async () => {
   const logs = capture();
-  const app = buildApp({ registerPulseRoutes(instance) {
-    instance.get('/api/pulse/status', async () => ({ enabled: true }));
-    instance.get('/api/desktop/ready', async (request, reply) => {
+  const app = authenticatedApp({ registerPulseRoutes(instance) {
+    instance.get('/api/pulse/status', async (request, reply) => {
       if ((request.query as { fail?: string }).fail) reply.code(503);
       return { ready: true };
     });
   } }, { logStream: logs.stream });
   try {
-    await app.inject('/api/desktop/ready?challenge=PRIVATE_CHALLENGE');
     await app.inject('/api/pulse/status');
     await app.inject('/api/tableau/status?restore=false');
     await app.inject('/api/llm/status');
     assert.equal(logs.events().filter((event) => event.event === 'app.request').length, 0);
-    await app.inject('/api/desktop/ready?fail=PRIVATE_FAILURE');
+    await app.inject('/api/pulse/status?fail=PRIVATE_FAILURE');
     const events = logs.events().filter((event) => event.event === 'app.request');
     assert.equal(events.length, 1);
     assert.equal(events[0]!.status, 503);
-    assert.equal(events[0]!.path, '/api/desktop/ready');
+    assert.equal(events[0]!.path, '/api/pulse/status');
     assert.doesNotMatch(logs.text(), /PRIVATE_/);
   } finally { await app.close(); }
 });
@@ -77,7 +75,7 @@ test('concurrent Tableau calls retain the triggering API request at info even wi
   const logs = capture();
   const previousLevel = config.logLevel;
   config.logLevel = 'error';
-  const app = buildApp({ registerPulseRoutes(instance) {
+  const app = authenticatedApp({ registerPulseRoutes(instance) {
     for (const action of ['metrics', 'definitions']) {
       instance.post(`/api/pulse/${action}`, async () => {
         await new Promise<void>((resolve) => setImmediate(resolve));

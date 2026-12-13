@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { clearSession, setSession } from "@pulse-metric-studio/core";
 import { registerPulseRoutes } from "@pulse-metric-studio/pulse";
 import { getPulseInventorySnapshot } from "@pulse-metric-studio/pulse/dist/application/inventory-snapshots.js";
-import { buildApp } from "./app.js";
+import { authenticatedApp } from './testing/authenticated-app.js';
 
 test("real subscription response redacts credential-shaped provider header diagnostics", async () => {
   const original = globalThis.fetch;
@@ -29,7 +29,7 @@ test("real subscription response redacts credential-shaped provider header diagn
           },
         )
       : Response.json({ subscriptions: [] });
-  const server = buildApp({ registerPulseRoutes });
+  const server = authenticatedApp({ registerPulseRoutes });
   try {
     const response = await server.inject({
       method: "POST",
@@ -77,7 +77,7 @@ test("real follow API retains confirmed pairs when authentication stops the next
     }
     return Response.json({ subscriptions: [] });
   };
-  const server = buildApp({ registerPulseRoutes });
+  const server = authenticatedApp({ registerPulseRoutes });
   try {
     const response = await server.inject({
       method: "POST",
@@ -139,7 +139,7 @@ test("cached deletion review retains cascade names and rejects a tampered finger
   };
   let reverseMetrics = false;
   const executions: unknown[] = [];
-  const server = buildApp({
+  const server = authenticatedApp({
     registerPulseRoutes: (app) =>
       registerPulseRoutes(app, {
         deletion: {
@@ -234,7 +234,7 @@ test("real follow API preserves uncertainty and stops later pairs after a lost p
     }
     return Response.json({ subscriptions: [] });
   };
-  const server = buildApp({ registerPulseRoutes });
+  const server = authenticatedApp({ registerPulseRoutes });
   try {
     const response = await server.inject({
       method: "POST",
@@ -290,7 +290,7 @@ test("real unfollow API keeps prior successes and never sends later pairs after 
       ],
     });
   };
-  const server = buildApp({ registerPulseRoutes });
+  const server = authenticatedApp({ registerPulseRoutes });
   try {
     const response = await server.inject({
       method: "POST",
@@ -336,7 +336,7 @@ test("follow-state uses Tableau's GET follower-count contract and reports confir
     if(parsed.pathname.endsWith('/subscriptions'))return Response.json({subscriptions:[]});
     return Response.json({groups:{group:[]}});
   };
-  const server=buildApp({registerPulseRoutes});
+  const server=authenticatedApp({registerPulseRoutes});
   try {
     const response=await server.inject({method:'POST',url:'/api/pulse/follow-state',payload:{metricIds:['metric-a','metric-b']}});
     assert.equal(response.statusCode,200,response.body);

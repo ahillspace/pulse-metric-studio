@@ -3,6 +3,12 @@ import { TableauThrottleMetadataSchema } from './tableau-throttle.js';
 
 // App resource guards, not undocumented Tableau field limits.
 export const PULSE_TEXT_LIMITS = { name: 32768, description: 262144, audience: 32768, conversation: 1048576 } as const;
+/**
+ * Metrics per follower-detail request. This is an app batching bound, not a Tableau limit.
+ * The client batches by it and the server sizes its per-request subscription budget from it,
+ * so one full batch completes without asking the user to load more.
+ */
+export const PULSE_FOLLOW_DETAIL_BATCH_LIMIT = 100;
 
 const id = z.string().trim().min(1).max(1024);
 const fieldId = z.string().min(1).max(1024).refine((value) => value.trim().length > 0, 'Field identifier must not be blank.');
@@ -107,7 +113,7 @@ export const DeletePulseDraftRequestSchema = z.object({
 export const PreparePulsePublishRequestSchema = DeletePulseDraftRequestSchema;
 export const PublishPulseDraftRequestSchema =
   PreparePulsePublishRequestSchema.extend({
-    commandId: z.string().uuid(),
+    commandId: z.guid(),
     previewFingerprint: id,
   });
 export type CreatePulseDraftRequest = z.infer<
@@ -243,6 +249,15 @@ export const PulsePublishReceiptSchema = z.object({
   undoEligible: z.boolean(),
 });
 export type PulsePublishReceipt = z.infer<typeof PulsePublishReceiptSchema>;
+export const PulsePublicationAttemptSchema = z.object({
+  draftId: id,
+  request: PublishPulseDraftRequestSchema,
+  state: z.enum(['prepared', 'preparing', 'rejected', 'admitted']),
+  jobId: z.string().optional(),
+  message: z.string().optional(),
+  receipt: PulsePublishReceiptSchema.optional(),
+});
+export type PulsePublicationAttempt = z.infer<typeof PulsePublicationAttemptSchema>;
 export const PulseAuthorProposalRequestSchema = z.object({
   baseRevision: z.number().int().positive(),
   message: z.string().trim().min(1).max(PULSE_TEXT_LIMITS.conversation),
@@ -330,11 +345,11 @@ export const PulseProviderDiagnosticSchema = z.object({
 export const PulseMetricVariantSchema = z.object({
   metricId: id,
   name: z.string(),
-  measurementPeriod: z.unknown(),
+  measurementPeriod: z.unknown().optional(),
   timeframeLabel: z.string(),
   filters: z.array(z.unknown()),
-  comparison: z.unknown(),
-  specification: z.record(z.unknown()),
+  comparison: z.unknown().optional(),
+  specification: z.record(z.string(), z.unknown()),
   isDefault: z.boolean().nullable(),
   isScoped: z.boolean(),
   scopedState: z.enum(['default', 'filtered', 'variant', 'unknown']),
@@ -391,12 +406,13 @@ export type PulseInventoryPatch = z.infer<typeof PulseInventoryPatchSchema>;
 const availability = z.enum(['available', 'partial', 'unavailable']);
 export const PulseFollowStateSchema = z.object({
   coverage: z.object({ status: z.enum(['available', 'partial', 'unavailable']), canLoadMore: z.boolean() }).optional(),
-  userFollowsByMetricId: z.record(z.boolean()),
-  groupFollowsByMetricId: z.record(z.boolean()),
-  groupFollowerIdsByMetricId: z.record(z.array(z.string())),
-  userFollowerIdsByMetricId: z.record(z.array(z.string())),
-  followerCountsByMetricId: z.record(z.number()),
+  userFollowsByMetricId: z.record(z.string(), z.boolean()),
+  groupFollowsByMetricId: z.record(z.string(), z.boolean()),
+  groupFollowerIdsByMetricId: z.record(z.string(), z.array(z.string())),
+  userFollowerIdsByMetricId: z.record(z.string(), z.array(z.string())),
+  followerCountsByMetricId: z.record(z.string(), z.number()),
   availabilityByMetricId: z.record(
+    z.string(),
     z.object({
       status: availability,
       relationshipStatus: z.enum(['available', 'partial', 'unavailable', 'not_requested']),
@@ -498,14 +514,14 @@ export const PulseVariantResultSchema = z.object({
     .enum(['visible', 'pending_visibility', 'failed'])
     .optional(),
   metricId: z.string().optional(),
-  requestedSpecification: z.record(z.unknown()),
+  requestedSpecification: z.record(z.string(), z.unknown()),
   error: z.string().optional(),
 });
 // Only aliases can omit a specification. Restore it after validating the entire response,
 // since source ordering does not determine which result owns the destination.
 const variantResults = z.array(z.union([
   PulseVariantResultSchema,
-  PulseVariantResultSchema.extend({ sharedWithSourceMetricId: id, requestedSpecification: z.undefined() }),
+  PulseVariantResultSchema.extend({ sharedWithSourceMetricId: id, requestedSpecification: z.undefined().optional() }),
 ])).transform((results, ctx): PulseVariantResult[] => {
   const bySource = new Map(results.map(result => [result.sourceMetricId, result]));
   if (bySource.size !== results.length) {

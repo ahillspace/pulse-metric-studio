@@ -18,8 +18,12 @@ function temporaryDb() {
 test('publication display provenance survives reopening independently of the draft and session', () => {
   const cleanup = temporaryDb();
   try {
-    new PulseRepository().admit({
-      id: 'publication', requestHash: 'request', context, datasourceName: 'Source', userId: 'user',
+    const initial = new PulseRepository();
+    const draft = initial.createDraft({ context, datasourceName: 'Source' });
+    initial.prepareCommand(draft, 'user', { commandId: 'publication', expectedRevision: 1, previewFingerprint: 'review' }, 'request');
+    initial.startCommand('publication');
+    initial.admit({
+      id: 'publication',
       digestAudience: 'delete me', siteContentUrl: 'example-site', items: [], follow: emptyFollowReceipt(),
     });
     closeDb();
@@ -40,7 +44,7 @@ test('publication provenance migration preserves old receipts and does not inven
     db.exec(`ALTER TABLE pulse_publish_runs DROP COLUMN digest_audience;
       ALTER TABLE pulse_publish_runs DROP COLUMN site_content_url;
       DELETE FROM _migrations WHERE key='pulse:003';`);
-    db.prepare('INSERT INTO pulse_publish_runs VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(
+    db.prepare('INSERT INTO pulse_publish_runs(id,request_hash,connection_id,server_url,site_id,user_id,datasource_luid,datasource_name,created_at,finished_at,follow_receipt_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(
       'old-publication', null, 'connection', 'https://example.test', 'site-id', 'user',
       'source', 'Unchanged source', 1, 2, JSON.stringify(emptyFollowReceipt()),
     );
