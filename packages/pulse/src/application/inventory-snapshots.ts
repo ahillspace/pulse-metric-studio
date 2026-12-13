@@ -41,9 +41,20 @@ function stateFor(session: TableauSession, owner: PulseDraftContext): OwnerState
   if (!state) { state = { lifetimeId: randomUUID(), readGeneration: 0, revision: 0, sequence: 0, journal: [], pendingReads: new Map(), deletedMetrics: new Map(), deletedDefinitions: new Map(), activeMutations: new Map() }; retained.states.set(key, state); }
   return state;
 }
+function rejectDisputedUpserts(changes: Changes, disputed: Set<string>) {
+  const rejected = changes.upserts.filter(({ metric }) => disputed.has(metric.metricId));
+  if (rejected.length) changes.upserts = changes.upserts.filter(({ metric }) => !disputed.has(metric.metricId));
+  return rejected;
+}
+function metricConflict(definitionId: string, metricId: string): PulseInventoryResponse['failures'][number] {
+  return {
+    definitionId, metricId, stage: 'parse_metric',
+    diagnostic: { message: 'Pulse returned conflicting definitions or default flags for the same metric ID.' },
+  };
+}
 // A late conflict can disprove earlier reviews. A newer clean view still
 // authorizes its own reviews, even if its request finished first.
-function invalidateReviews(session: TableauSession, state: OwnerState, disputed: Set<string>, generation: number, replayed: JournalEntry[] = []): void {
+function propagateDisputes(session: TableauSession, state: OwnerState, disputed: Set<string>, generation: number, replayed: JournalEntry[] = []): void {
   if (!disputed.size) return;
   const retained = new Set(snapshots.get(session)?.values());
   if (state.latest) retained.add(state.latest);
@@ -65,6 +76,12 @@ function invalidateReviews(session: TableauSession, state: OwnerState, disputed:
       for (const { metrics } of prior.inventory.definitions) {
         for (const { metricId } of metrics) if (disputed.has(metricId)) prior.disputedMetricIds.add(metricId);
       }
+    }
+  }
+  // Other reads already in flight must replay the conflict instead of the upsert.
+  for (const entry of replayed) {
+    for (const { definitionId, metric } of rejectDisputedUpserts(entry.changes, disputed)) {
+      entry.conflicts.push(metricConflict(definitionId, metric.metricId));
     }
   }
 }
@@ -111,10 +128,7 @@ function omitAmbiguousMetrics({ inventory, facts, disputedMetricIds: ambiguous }
     definition.metrics = definition.metrics.filter(({ metricId }) => {
       if (!ambiguous.has(metricId)) return true;
       definition.inventoryStatus = 'partial';
-      if (!reported.has(metricId)) inventory.failures.push({
-        definitionId: definition.definitionId, metricId, stage: 'parse_metric',
-        diagnostic: { message: 'Pulse returned conflicting definitions or default flags for the same metric ID.' },
-      });
+      if (!reported.has(metricId)) inventory.failures.push(metricConflict(definition.definitionId, metricId));
       return false;
     });
   }
@@ -176,7 +190,7 @@ export async function loadPulseInventory(session: TableauSession, datasourceLuid
       if (definition?.inventoryStatus === 'complete') definition.inventoryStatus = 'partial';
     }
   }
-  invalidateReviews(session, state, disputedMetricIds, generation, pending);
+  propagateDisputes(session, state, disputedMetricIds, generation, pending);
   if (generation !== state.readGeneration && state.latest) return structuredClone(state.latest.inventory);
   const inventory: InventorySnapshot['inventory'] = { ...result, lifetimeId: state.lifetimeId, snapshotId: randomUUID(), viewId: randomUUID(), revision: ++state.revision };
   // A partial read may be missing the competing definition.
@@ -269,10 +283,9 @@ export function patchPulseInventory(session: TableauSession, owner: PulseDraftCo
   const disputedUpserts = new Set<string>();
   if (changes.upserts.length) {
     omitAmbiguousMetrics(snapshot);
-    for (const { metric } of changes.upserts) if (disputedMetricIds.has(metric.metricId)) disputedUpserts.add(metric.metricId);
+    for (const { metric } of rejectDisputedUpserts(changes, disputedMetricIds)) disputedUpserts.add(metric.metricId);
     const newDisputes = new Set([...disputedUpserts].filter(id => !latest.disputedMetricIds.has(id)));
-    invalidateReviews(session, state, newDisputes, state.readGeneration);
-    changes.upserts = changes.upserts.filter(({ metric }) => !disputedUpserts.has(metric.metricId));
+    propagateDisputes(session, state, newDisputes, state.readGeneration);
   }
   if (state.pendingReads.size) {
     const conflicts = inventory.failures.filter(row => row.metricId && disputedUpserts.has(row.metricId));

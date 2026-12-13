@@ -174,3 +174,59 @@ for (const newer of ['clean', 'partial', 'missing row', 'patched', 'clean before
     if (newer === 'clean before patch') assert.equal((await review(fresh.snapshotId)).targets[0]!.kind, 'metric');
   }
 });
+
+for (const first of ['contradiction', 'omission']) test(`pending refreshes share a disputed upsert when the ${first} finishes first`, async t => {
+  const session: TableauSession = { serverUrl: 'https://refresh.test', siteContentUrl: 'site', siteId: 'site', userId: 'user', token: 'token', apiVersion: '3.27' };
+  const context = { connectionId: 'connection', serverUrl: session.serverUrl, siteId: 'site', datasourceLuid: 'datasource' };
+  const originalFetch = globalThis.fetch;
+  const contradiction = gate(), omission = gate(), firstStarted = gate(), secondStarted = gate();
+  setSession(session, { connectionId: 'connection', patSecret: '' });
+  t.after(() => { contradiction.resolve(); omission.resolve(); globalThis.fetch = originalFetch; clearSession(); });
+  const variant = { id: 'A', definition_id: 'first', is_default: false, specification: { filters: [] } };
+  let reads = 0, deletes = 0;
+  globalThis.fetch = async (input, init) => {
+    if (init?.method === 'DELETE') {
+      deletes++;
+      return new Response(null, { status: 204 });
+    }
+    if (new URL(String(input)).pathname.endsWith('/definitions')) return Response.json({ definitions: [
+      { metadata: { id: 'first' }, specification: { datasource: { id: 'datasource' } } },
+    ] });
+    if (++reads === 2) {
+      firstStarted.resolve();
+      await contradiction.promise;
+      return Response.json({ metrics: [{ ...variant, is_default: true }] });
+    }
+    if (reads === 3) {
+      secondStarted.resolve();
+      await omission.promise;
+      return Response.json({ metrics: [] });
+    }
+    return Response.json({ metrics: [variant] });
+  };
+  const load = () => loadPulseInventory(session, 'datasource', { refresh: true });
+  const service = new PulseDeletionService();
+  const review = (snapshotId: string) => service.preview({ context, snapshotId, metricIds: ['A'], definitionIds: [], allowIncompleteInventory: true });
+  const base = await load();
+  const older = load();
+  await firstStarted.promise;
+  const newer = load();
+  await secondStarted.promise;
+  const patch = patchPulseInventory(session, context, base.snapshotId, {
+    upserts: [{ definitionId: 'first', metric: base.definitions[0]!.metrics[0]! }],
+    removedMetricIds: [], removedDefinitionIds: [],
+  })!;
+  const plan = await review(patch.snapshotId);
+  if (first === 'contradiction') {
+    contradiction.resolve(); await older;
+    omission.resolve();
+  } else {
+    omission.resolve(); await newer;
+    contradiction.resolve();
+  }
+  const [, latest] = await Promise.all([older, newer]);
+  await assert.rejects(service.execute(plan), { code: 'delete_selection_unavailable' });
+  await assert.rejects(review(latest.snapshotId).then(reviewed => service.execute(reviewed)), { code: 'delete_selection_unavailable' });
+  assert.equal(deletes, 0);
+  assert.equal((await review((await load()).snapshotId)).targets[0]!.kind, 'metric');
+});
