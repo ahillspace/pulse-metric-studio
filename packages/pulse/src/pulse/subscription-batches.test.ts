@@ -96,7 +96,9 @@ test('conflicting subscription rows and nested types cannot confirm a recipient 
     { id: 'a', follower: { user: { id: 'recipient-a', type: 'GROUP' } } },
     { id: 'b', follower: { user_id: 'recipient-b' } },
     { id: 'c', follower: { group_id: 'recipient-c' } },
+    { id: 'c', follower: { group_id: 'recipient-c' } },
     { id: 'c', follower: { user_id: 'recipient-c' } },
+    { id: 'b', follower: { user_id: 'recipient-b' } },
   ];
   const deletes: string[] = [];
   globalThis.fetch = async (input, init) => {

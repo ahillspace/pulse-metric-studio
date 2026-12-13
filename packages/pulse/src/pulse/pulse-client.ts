@@ -929,16 +929,20 @@ function subscriptionLeaf(value: unknown, label: string): unknown[] | PulseContr
 // A targeted read may repeat a subscription across pages. Its ID identifies one recipient.
 function reconcileSubscriptionFollowers(records: SubscriptionRecord[]): SubscriptionRecord[] {
   const seen = new Map<string, SubscriptionRecord['follower']>();
-  for (const { id, follower } of records) {
-    if (!id) continue;
+  return records.filter(({ id, follower }) => {
+    if (!id) return true;
     const prior = seen.get(id);
-    if (!prior) seen.set(id, follower);
-    else if (prior.id !== follower.id || prior.type !== follower.type) {
+    if (!prior) {
+      seen.set(id, follower);
+      return true;
+    }
+    if (prior.id !== follower.id || prior.type !== follower.type) {
       prior.type = 'UNKNOWN';
       follower.type = 'UNKNOWN';
     }
-  }
-  return records;
+    // Keep one row for the same subscription and recipient, even if a conflict appears later.
+    return prior.id !== follower.id;
+  });
 }
 
 function normalizeSubscriptionRecord(record: unknown, index: number, expectedMetricId?: string): SubscriptionRecord[] {
