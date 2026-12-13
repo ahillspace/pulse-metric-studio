@@ -317,6 +317,51 @@ test('changing the selected provider resets prior green readiness to yellow', as
   assert.equal((await registry.status()).readiness.state, 'yellow');
 });
 
+for (const mutation of ['replaced', 'deleted'] as const) {
+  test(`activation rejects a profile ${mutation} during its catalog check`, async () => {
+    const store = memoryProfiles([storedProfile('first', 'openai-chat', 'model'), storedProfile('opencode', 'opencode', 'old/model')]);
+    const state = memoryState('first');
+    let start!: () => void;
+    let resume!: () => void;
+    const started = new Promise<void>(resolve => { start = resolve; });
+    const paused = new Promise<void>(resolve => { resume = resolve; });
+    const options = { store, stateStore: state, environment: {} };
+    const selecting = new ProviderRegistry({
+      ...options,
+      providerFactory: withModels(async () => {
+        start();
+        await paused;
+        return [{ id: 'old/model', label: 'Old' }];
+      }),
+    });
+    const editing = new ProviderRegistry({
+      ...options,
+      providerFactory: withModels(async () => [{ id: 'new/model', label: 'New' }]),
+    });
+
+    const pending = selecting.setActive('opencode');
+    await started;
+    if (mutation === 'replaced') {
+      await editing.saveProfile(openCodeWrite('new/model'));
+      await editing.testProfile('opencode');
+      assert.equal(state.getReadiness('opencode')?.lastResult.outcome, 'success');
+    } else {
+      await editing.deleteProfile('opencode');
+    }
+    const readiness = state.getReadiness('opencode');
+    resume();
+    await assert.rejects(pending, { statusCode: 409 });
+    assert.equal(state.getActive(), 'first');
+    assert.deepEqual(state.getReadiness('opencode'), readiness);
+
+    if (mutation === 'replaced') {
+      await editing.setActive('opencode');
+      assert.equal(state.getActive(), 'opencode');
+      assert.equal(state.getReadiness('opencode'), null);
+    }
+  });
+}
+
 test('blank and unavailable OpenCode models cannot be saved or used', async () => {
   const store = memoryProfiles([storedProfile('opencode', 'opencode', '')]);
   const state = memoryState('opencode');

@@ -181,10 +181,14 @@ export class ProviderRegistry {
       throw new LlmProviderError({ code: 'provider_not_configured', message: `LLM provider profile "${id}" does not exist.`, provider: id });
     }
     const profile = this.staticProviders ? undefined : this.profiles().find((entry) => entry.id === id);
+    const fingerprint = this.profileFingerprint(id, profile);
     const health = await this.checkedProviderHealth(provider, profile);
     if (health.installed === false || !health.configured || health.healthy === false) {
-      this.recordResult(id, this.profileFingerprint(id, profile), 'failure', health.reasonCode, health.reason);
+      this.recordResult(id, fingerprint, 'failure', health.reasonCode, health.reason);
       throw healthError(id, health);
+    }
+    if (!this.isCurrentProfile(id, fingerprint)) {
+      throw new LlmProfileConflictError('The provider profile changed or was deleted during selection. Refresh settings and try again.');
     }
     const previous = this.activePreference(providers);
     if (previous !== id) this.stateStore.deleteReadiness(id);
@@ -365,6 +369,12 @@ export class ProviderRegistry {
     };
   }
 
+  private isCurrentProfile(id: string, fingerprint: string): boolean {
+    if (this.staticProviders) return true;
+    const current = this.profiles().find(profile => profile.id === id);
+    return current !== undefined && this.profileFingerprint(id, current) === fingerprint;
+  }
+
   private recordResult(
     id: string,
     fingerprint: string,
@@ -372,10 +382,7 @@ export class ProviderRegistry {
     reasonCode: LlmHealthReasonCode,
     reason: string | null,
   ): void {
-    if (!this.staticProviders) {
-      const current = this.profiles().find(profile => profile.id === id);
-      if (!current || this.profileFingerprint(id, current) !== fingerprint) return;
-    }
+    if (!this.isCurrentProfile(id, fingerprint)) return;
     const timestamp = this.now().toISOString();
     const previous = this.stateStore.getReadiness(id);
     this.stateStore.setReadiness(id, {
