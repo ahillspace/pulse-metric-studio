@@ -84,8 +84,12 @@ const HeadersSchema = z.record(HeaderNameSchema, HeaderValueSchema).superRefine(
   }
 });
 
+export const LLM_PROFILE_ID_IN_USE_MESSAGE = 'A provider already uses this ID. Choose a different profile ID in Advanced settings.';
+
 export const LlmProfileWriteSchema = z.object({
   id: z.string().trim().min(1).max(64).regex(/^[a-z0-9][a-z0-9._-]*$/i),
+  /** True for Add. False or omitted allows edits, including environment profile overrides. */
+  createOnly: z.boolean().optional(),
   label: z.string().trim().min(1).max(120),
   protocol: z.enum(LLM_PROTOCOLS),
   baseUrl: z.string().trim().url().max(2000).optional().or(z.literal('')),

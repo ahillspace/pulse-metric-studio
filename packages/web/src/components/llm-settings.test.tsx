@@ -5,6 +5,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { act, create } from 'react-test-renderer';
 import type { LlmProfilePublic } from '@pulse-metric-studio/shared';
 import { LlmBadge, ProfileEditor } from './LlmSettings';
+import { useTestBrowserSession } from '../../test/browser-session';
+
+useTestBrowserSession();
 
 const gateway: LlmProfilePublic = {
   id: 'openai', label: 'Gateway', protocol: 'openai-chat', baseUrl: 'https://gateway.example.test/v1',
@@ -60,6 +63,7 @@ test('changing authentication warns about saved values and stops offering to kee
   act(() => root.findByProps({ type: 'password' }).props.onChange({ target: { value: 'replacement' } }));
   await act(async () => { root.findAllByType('button').find(button => button.children.includes('Save profile'))!.props.onClick(); });
   assert.equal(writes.length, 1);
+  assert.equal(writes[0].createOnly, false);
   assert.equal(writes[0].authMode, 'x-api-key');
   assert.equal(writes[0].secret, 'replacement');
   assert.equal(writes[0].clearSecret, false);
@@ -89,28 +93,33 @@ test('Add provider rejects an existing profile ID even with surrounding spaces',
   assert.equal(save().props.disabled, false);
 });
 
-test('Add provider checks the latest profiles before saving after a failed list', async t => {
-  let available = false;
-  const writes: string[] = [];
+test('Add provider submits a create-only write after a failed list and keeps the draft editable on conflict', async t => {
+  const writes: { url: string; createOnly: boolean }[] = [];
+  let reads = 0;
   const root = await openSettings(t, (url, init) => {
     if (init.method === 'PUT') {
-      writes.push(url);
+      writes.push({ url, createOnly: JSON.parse(String(init.body)).createOnly });
+      if (url === '/api/llm/profiles/openai') return Response.json({ error: 'A provider already uses this ID.' }, { status: 409 });
       return Response.json({ ...gateway, id: 'unique' });
     }
-    return available ? Response.json({ profiles: [gateway] }) : Response.json({ message: 'Profiles unavailable.' }, { status: 503 });
+    reads++;
+    return Response.json({ message: 'Profiles unavailable.' }, { status: 503 });
   });
   const { id, save } = addOpenAI(root);
   assert.equal(id().props.value, 'openai');
+  const initialReads = reads;
   await act(async () => { save().props.onClick(); });
-  assert.deepEqual(writes, []);
-  assert.match(root.findByProps({ role: 'status' }).children.join(''), /Profiles unavailable/);
-  available = true;
-  await act(async () => { save().props.onClick(); });
-  assert.deepEqual(writes, []);
+  assert.equal(reads, initialReads);
+  assert.deepEqual(writes, [{ url: '/api/llm/profiles/openai', createOnly: true }]);
   assert.match(root.findByProps({ role: 'status' }).children.join(''), /already.*ID/i);
+  assert.equal(id().props.disabled, false);
+  assert.equal(root.findByProps({ placeholder: 'Provider model ID' }).props.value, 'model');
   act(() => id().props.onChange({ target: { value: ' unique ' } }));
   await act(async () => { save().props.onClick(); });
-  assert.deepEqual(writes, ['/api/llm/profiles/unique']);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[1], { url: '/api/llm/profiles/unique', createOnly: true });
+  assert.equal(reads, initialReads + 1, 'refresh the list only after saving');
+  assert.equal(id().props.disabled, true);
 });
 
 test('reopening settings keeps an edited OpenCode command idle until Reload models', async t => {
@@ -119,9 +128,11 @@ test('reopening settings keeps an edited OpenCode command idle until Reload mode
     baseUrl: '', headers: {}, hasSecret: false, hasCredentialCommand: false, credentialCommandHint: null,
   };
   const commands: string[] = [];
-  const root = await openSettings(t, url => {
+  const root = await openSettings(t, (url, init) => {
     if (url === '/api/llm/profiles') return Response.json({ profiles: [profile] });
-    commands.push(new URL(url, 'https://local.test').searchParams.get('command')!);
+    assert.equal(url, '/api/llm/setup/opencode/models');
+    assert.equal(init.method, 'POST');
+    commands.push(JSON.parse(String(init.body)).command);
     return Response.json({ provider: 'opencode', selection: 'catalog', models: [{ id: 'model', label: 'Model' }] });
   });
   assert.deepEqual(commands, ['opencode']);

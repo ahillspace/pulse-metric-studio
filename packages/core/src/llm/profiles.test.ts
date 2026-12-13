@@ -86,6 +86,52 @@ const concurrentProfile: LlmProfileWrite = {
   baseUrl: 'https://gateway.example.test/v1', model: 'model', authMode: 'bearer',
 };
 
+test('two Add requests for the same available ID keep the first profile and reject the second', async () => {
+  const { db, vault, store, stateStore, saved } = fixture();
+  const entered = deferred();
+  const release = deferred();
+  const originalStore = vault.store.bind(vault);
+  vault.store = async (value) => { entered.resolve(); await release.promise; return originalStore(value); };
+  const app = await routes(new ProviderRegistry({ store, stateStore, environment: {} }));
+  const other = new ProviderRegistry({ store: new DbLlmProfileStore(() => db, () => vault), stateStore, environment: {} });
+  const saveOther = other.saveProfile.bind(other);
+  other.saveProfile = input => {
+    // Keep the first vault write open until the second request enters the registry.
+    const pending = saveOther(input);
+    release.resolve();
+    return pending;
+  };
+  const otherApp = await routes(other);
+  const url = '/api/llm/profiles/concurrent';
+  const payload = { ...concurrentProfile, createOnly: true };
+  try {
+    const first = app.inject({ method: 'PUT', url, payload: { ...payload, secret: 'first-fixture' } }).then(response => response);
+    await entered.promise;
+    assert.deepEqual((await otherApp.inject('/api/llm/profiles')).json().profiles, []);
+    const second = await otherApp.inject({ method: 'PUT', url, payload: { ...payload, label: 'Other', baseUrl: 'https://other.example.test/v1' } });
+    assert.equal(second.statusCode, 409, second.body);
+    assert.match(second.json().message, /already.*ID/i);
+    assert.equal((await first).statusCode, 200);
+    const profile = saved('concurrent');
+    assert.ok(profile);
+    assert.equal(profile.label, concurrentProfile.label);
+    assert.equal(profile.baseUrl, concurrentProfile.baseUrl);
+    assert.equal(profile.secret, 'first-fixture');
+    assert.deepEqual([...vault.secrets.values()], ['first-fixture']);
+  } finally { release.resolve(); await app.close(); await otherApp.close(); }
+});
+
+test('an invalid createOnly value cannot silently turn Add into an edit', async () => {
+  const { store, stateStore, saved, save } = fixture();
+  await save(concurrentProfile);
+  const app = await routes(new ProviderRegistry({ store, stateStore, environment: {} }));
+  try {
+    const response = await app.inject({ method: 'PUT', url: '/api/llm/profiles/concurrent', payload: { ...concurrentProfile, createOnly: 'true', label: 'Other' } });
+    assert.equal(response.statusCode, 400, response.body);
+    assert.equal(saved('concurrent')?.label, concurrentProfile.label);
+  } finally { await app.close(); }
+});
+
 test('overlapping settings updates resolve preserved references after the preceding rotation and cleanup', async () => {
   const { db, vault, store, stateStore, saved, save } = fixture();
   await save({ ...concurrentProfile, secret: 'old-fixture-secret' });
@@ -158,12 +204,16 @@ async function routes(registry: InstanceType<typeof ProviderRegistry>) {
   return app;
 }
 
-test('editing an environment-backed profile through settings saves its credential in the vault', async () => {
+test('Add cannot shadow an environment profile, but editing it preserves its credential in the vault', async () => {
   const { db, vault, store, stateStore, saved } = fixture();
   const registry = new ProviderRegistry({ store, stateStore, environment: { OPENAI_COMPAT_API_KEY: 'environment-test-secret', OPENAI_COMPAT_MODEL: 'original-model', OPENAI_COMPAT_BASE_URL: 'https://gateway.example.test/v1' } });
   const app = await routes(registry);
   try {
     const payload = { label: 'Renamed provider', protocol: 'openai-chat', baseUrl: 'https://gateway.example.test/v1', model: 'new-model', authMode: 'bearer' };
+    const conflict = await app.inject({ method: 'PUT', url: '/api/llm/profiles/openai-compat', payload: { ...payload, createOnly: true } });
+    assert.equal(conflict.statusCode, 409, conflict.body);
+    assert.equal(saved('openai-compat'), undefined);
+    assert.equal(vault.secrets.size, 0);
     const response = await app.inject({ method: 'PUT', url: '/api/llm/profiles/openai-compat', payload });
     assert.equal(response.statusCode, 200);
     assert.equal(saved('openai-compat')?.secret, 'environment-test-secret');

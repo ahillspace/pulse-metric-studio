@@ -66,7 +66,9 @@ Changing the process environment later does not rebuild the exported configurati
 The [SQLite contract](PULSE_SQLITE.md#state-ownership-and-location) owns storage-location details.
 
 [`ProviderRegistry.profiles` and `activePreference`](../packages/core/src/llm/registry.ts) combine explicitly enabled environment profiles with saved profiles.
-A saved profile replaces an environment profile with the same ID.
+Editing a profile can replace an environment profile with a saved profile of the same ID.
+Add provider sends `createOnly: true`.
+The registry checks the ID inside the write queue and returns HTTP 409 if either source already uses it.
 The saved active choice takes precedence over `PULSE_METRIC_STUDIO_LLM_PROVIDER`; the default preference is OpenCode, but AI still needs a configured model.
 There is no automatic provider or model fallback after failure.
 
