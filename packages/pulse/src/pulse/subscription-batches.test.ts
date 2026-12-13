@@ -73,6 +73,7 @@ test('multiple follower shapes cannot override contradictory type evidence or bl
     { id: 'both', follower: { id: 'recipient-a', type: 'USER' }, group: { id: 'recipient-a' } },
     { id: 'valid', follower: { user_id: 'recipient-b' } },
     { id: 'two-types', follower: { user_id: 'recipient-c', group_id: 'recipient-c' } },
+    { id: 'two-ids', follower: { user_id: 'recipient-a' }, group: { id: 'recipient-c' } },
   ];
   const deletes: string[] = [];
   globalThis.fetch = async (input, init) => {
@@ -84,6 +85,32 @@ test('multiple follower shapes cannot override contradictory type evidence or bl
   };
   const removed = await unfollowTargets(session, { operations });
   assert.deepEqual(deletes, ['/api/-/pulse/subscriptions/valid']);
+  assert.deepEqual(removed.map(row => row.status), ['failed', 'unfollowed', 'failed']);
+  globalThis.fetch = async (_input, init) => Response.json({ subscriptions: init?.method === 'POST' ? rows : [] });
+  const added = await followTargets(session, { operations });
+  assert.deepEqual(added.map(row => row.status), ['unknown', 'followed', 'unknown']);
+});
+
+test('conflicting subscription rows and nested types cannot confirm a recipient or permit deletion', async () => {
+  const rows = [
+    { id: 'a', follower: { user: { id: 'recipient-a', type: 'GROUP' } } },
+    { id: 'b', follower: { user_id: 'recipient-b' } },
+    { id: 'c', follower: { group_id: 'recipient-c' } },
+    { id: 'c', follower: { user_id: 'recipient-c' } },
+  ];
+  const deletes: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (init?.method === 'DELETE') {
+      deletes.push(url.pathname);
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(url.searchParams.has('page_token')
+      ? { subscriptions: rows.slice(3) }
+      : { subscriptions: rows.slice(0, 3), next_page_token: 'last' });
+  };
+  const removed = await unfollowTargets(session, { operations });
+  assert.deepEqual(deletes, ['/api/-/pulse/subscriptions/b']);
   assert.deepEqual(removed.map(row => row.status), ['failed', 'unfollowed', 'failed']);
   globalThis.fetch = async (_input, init) => Response.json({ subscriptions: init?.method === 'POST' ? rows : [] });
   const added = await followTargets(session, { operations });

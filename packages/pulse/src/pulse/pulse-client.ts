@@ -526,7 +526,7 @@ export interface SubscriptionRecord {
 export function normalizeSubscriptionEnvelope(data: unknown, expectedMetricId?: string): SubscriptionRecord[] {
   const records = subscriptionRows(data);
   if (records instanceof PulseContractError) throw records;
-  return records.map((record, index) => normalizeSubscriptionRecord(record, index, expectedMetricId));
+  return records.flatMap((record, index) => normalizeSubscriptionRecord(record, index, expectedMetricId));
 }
 
 /** A write response can confirm individual recipients even when another row is unusable. */
@@ -537,13 +537,13 @@ function subscriptionConfirmations(data: unknown, metricId: string): { records: 
   let diagnostic: string | undefined;
   for (const [index, row] of rows.entries()) {
     try {
-      records.push(normalizeSubscriptionRecord(row, index, metricId));
+      records.push(...normalizeSubscriptionRecord(row, index, metricId));
     } catch (error) {
       if (!(error instanceof PulseContractError)) throw error;
       diagnostic ??= error.message;
     }
   }
-  return { records, diagnostic };
+  return { records: reconcileSubscriptionFollowers(records), diagnostic };
 }
 
 export interface SubscriptionPage { subscriptions: SubscriptionRecord[]; nextPageToken: string | null }
@@ -576,7 +576,7 @@ export async function listSubscriptionsForMetric(session: TableauSession, metric
     const result = await listSubscriptionPage(session, { metricId, pageToken });
     subscriptions.push(...result.subscriptions);
     logTableauEvent({ event: 'tableau.subscriptions_page', metricId, page: page + 1, recordCount: result.subscriptions.length, hasNextPage: Boolean(result.nextPageToken) });
-    if (!result.nextPageToken) return subscriptions;
+    if (!result.nextPageToken) return reconcileSubscriptionFollowers(subscriptions);
     if (tokens.has(result.nextPageToken) || !result.subscriptions.length) throw new TableauError('Pulse follower inventory has an invalid continuation.', 502);
     if (subscriptions.length >= 2000) throw new SubscriptionInventoryLimitError('record');
     tokens.add(result.nextPageToken); pageToken = result.nextPageToken;
@@ -926,10 +926,25 @@ function subscriptionLeaf(value: unknown, label: string): unknown[] | PulseContr
   return unsupportedContract(label, value);
 }
 
-function normalizeSubscriptionRecord(record: unknown, index: number, expectedMetricId?: string): SubscriptionRecord {
+// A targeted read may repeat a subscription across pages. Its ID identifies one recipient.
+function reconcileSubscriptionFollowers(records: SubscriptionRecord[]): SubscriptionRecord[] {
+  const seen = new Map<string, SubscriptionRecord['follower']>();
+  for (const { id, follower } of records) {
+    if (!id) continue;
+    const prior = seen.get(id);
+    if (!prior) seen.set(id, follower);
+    else if (prior.id !== follower.id || prior.type !== follower.type) {
+      prior.type = 'UNKNOWN';
+      follower.type = 'UNKNOWN';
+    }
+  }
+  return records;
+}
+
+function normalizeSubscriptionRecord(record: unknown, index: number, expectedMetricId?: string): SubscriptionRecord[] {
   if (!isRecord(record)) throw unsupportedContract(`subscription record ${index}`, record);
   const nestedSubscription = isRecord(record.subscription) ? record.subscription : undefined;
-  const follower = subscriptionFollower(record, nestedSubscription, index);
+  const followers = subscriptionFollowers(record, nestedSubscription, index);
   const subscriptionId = stringValue(
     record.id
     ?? record.subscription_id
@@ -942,20 +957,19 @@ function normalizeSubscriptionRecord(record: unknown, index: number, expectedMet
   if (ids.some(value => value !== undefined && (!metricId || stringValue(value) !== metricId))) {
     throw new PulseContractError('Pulse subscription has conflicting or invalid metric identity.');
   }
-  return {
+  return followers.map(follower => ({
     ...(subscriptionId ? { id: subscriptionId } : {}),
     ...(metricId ? { metricId } : {}),
     follower,
-  };
+  }));
 }
 
-// Read every supported representation before granting a user or group match.
-// An ambiguous type still identifies the affected recipient when the IDs agree.
-function subscriptionFollower(
+// Retain each disputed ID as unknown so an unrelated recipient remains usable.
+function subscriptionFollowers(
   record: Record<string, unknown>,
   subscription: Record<string, unknown> | undefined,
   index: number,
-): SubscriptionRecord['follower'] {
+): SubscriptionRecord['follower'][] {
   const types = new Set<string>();
   const ids = new Set<string>();
   let name = '';
@@ -980,16 +994,20 @@ function subscriptionFollower(
     if (follower !== record) addIds(undefined, follower.id, follower.luid);
     if (follower === record.user) types.add('USER');
     if (follower === record.group) types.add('GROUP');
-    for (const value of [follower.type, follower.subjectType, follower.kind]) {
-      if (value !== undefined) types.add(stringValue(value).toUpperCase());
+    for (const subject of [follower, user, group]) {
+      if (!subject) continue;
+      for (const value of [subject.type, subject.subjectType, subject.kind]) {
+        if (value !== undefined) types.add(stringValue(value).toUpperCase());
+      }
     }
     name ||= stringValue(follower.name ?? follower.fullName ?? user?.name ?? user?.fullName ?? group?.name);
   }
+  if (!ids.size || ids.has('')) throw unsupportedContract(`subscription follower ${index}`, record);
+  if (ids.size > 1) return Array.from(ids, id => ({ id, type: 'UNKNOWN' }));
   const [id] = ids;
-  if (!id || ids.size !== 1) throw unsupportedContract(`subscription follower ${index}`, record);
   const [kind] = types;
   const type = types.size === 1 && (kind === 'USER' || kind === 'GROUP') ? kind : 'UNKNOWN';
-  return { id, type, ...(name ? { name } : {}) };
+  return [{ id, type, ...(name ? { name } : {}) }];
 }
 
 function firstRecord(...values: unknown[]): Record<string, unknown> | undefined {
