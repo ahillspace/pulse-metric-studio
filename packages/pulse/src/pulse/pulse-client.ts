@@ -1088,8 +1088,8 @@ function subscriptionFollowers(
       for (const value of [subject.type, subject.subjectType, subject.kind]) {
         if (value != null) (bound ? types : unboundTypes).add(stringValue(value).toUpperCase());
       }
+      if (bound) name ||= stringValue(subject.name ?? subject.fullName);
     }
-    if (bound) name ||= stringValue(follower.name ?? follower.fullName ?? user?.name ?? user?.fullName ?? group?.name);
   }
   const malformed = ids.delete('');
   if (!ids.size) throw unsupportedContract(`subscription follower ${index}`, record);

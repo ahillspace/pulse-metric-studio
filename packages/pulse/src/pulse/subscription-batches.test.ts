@@ -176,6 +176,23 @@ test('a display name does not resolve an unknown follower type', async () => {
   assert.match(detail.errors.join(' '), /unsupported follower type/i);
 });
 
+test('follower detail takes names only from identified entities or the directory', async () => {
+  globalThis.fetch = async () => Response.json({ subscriptions: [
+    { id: 's1', group_id: 'actual-group', user: { name: 'Unrelated user' } },
+    { id: 's2', follower: { user_id: 'actual-user', group: { name: 'Unrelated group' } } },
+    { id: 's3', follower: { user: { id: 'known', fullName: 'Known user' } } },
+  ] });
+  const [detail] = await getFollowersDetail(session, ['metric'], {
+    ...defaultDependencies,
+    listGroups: async () => [{ id: 'actual-group', name: 'Sales' }],
+    getUserName: async (_session, id) => id === 'actual-user' ? 'Alice' : null,
+  });
+  assert.equal(detail?.status, 'available');
+  assert.deepEqual(Object.fromEntries(detail.followers.map(row => [row.id, row.name])), {
+    'actual-group': 'Sales', 'actual-user': 'Alice', known: 'Known user',
+  });
+});
+
 test('ambiguous follower types cannot identify a subscription for deletion', async () => {
   const deletes: string[] = [];
   globalThis.fetch = async (input, init) => {
