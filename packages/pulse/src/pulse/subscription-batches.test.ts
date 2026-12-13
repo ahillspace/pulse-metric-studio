@@ -234,6 +234,11 @@ for (const [scenario, rows] of Object.entries({
     { id: 'b', user_id: 'recipient-b', follower: { subjectType: 'user' } },
     { id: 'c', group_id: 'recipient-c', subscription: { follower: { kind: 'NOT_A_GROUP' } } },
   ],
+  'type declarations on alternate follower envelopes': [
+    { id: 'a', user_id: 'recipient-a', subscriber: { type: 'GROUP' } },
+    { id: 'b', user_id: 'recipient-b', subject: { type: 'USER' } },
+    { id: 'c', group_id: 'recipient-c', subject: { subjectType: 'USER' } },
+  ],
   'type-only wrappers beside generic IDs': [
     { id: 'a', follower_id: 'recipient-a', follower: { type: 'USER' } },
     { id: 'b', follower: { user_id: 'recipient-b' } },

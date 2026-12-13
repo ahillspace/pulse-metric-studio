@@ -1065,8 +1065,9 @@ function subscriptionFollowers(
     if (provided.length && type) types.add(type);
     return provided.length > 0;
   };
+  const envelopes = [record.follower, subscription?.follower, record.subscriber, record.subject];
   for (const follower of [
-    record.follower, subscription?.follower, record.subscriber, record.subject, record.user, record.group,
+    ...envelopes, record.user, record.group,
     hasDirectFollowerIdentity(record) ? record : undefined,
   ]) {
     if (!isRecord(follower)) continue;
@@ -1077,9 +1078,9 @@ function subscriptionFollowers(
     // The outer id belongs to the subscription itself.
     const hasGeneric = addIds(undefined, follower.follower_id, follower.followerId, follower !== record ? follower.id : undefined, follower.luid);
     const bound = hasUser || hasGroup || hasGeneric;
-    // Primary follower declarations can contradict a typed ID elsewhere in
-    // this row, but cannot supply the missing type of an unrelated generic ID.
-    if (!bound && follower !== record.follower && follower !== subscription?.follower) continue;
+    // Follower envelopes can contradict a typed ID elsewhere in this row.
+    // A sibling user or group without its own ID provides no evidence.
+    if (!bound && !envelopes.includes(follower)) continue;
     if (follower === record.user) types.add('USER');
     if (follower === record.group) types.add('GROUP');
     for (const subject of [follower, user, group]) {
