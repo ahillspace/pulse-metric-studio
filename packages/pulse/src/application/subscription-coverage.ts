@@ -191,6 +191,11 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
         const result = await dependencies.listSubscriptionPage(session, { ...(metricId ? { metricId } : {}), ...(captured.scope === 'user' && !metricId ? { userId: session.userId } : {}), ...(target.token ? { pageToken: target.token } : {}) });
         assertCurrentView();
         if (version !== target.version) return;
+        if (result.nextPageToken && (target.seen.has(result.nextPageToken) || !result.subscriptions.length)) {
+          target.overflow = result.subscriptions;
+          target.error = new Error('Tableau returned an invalid follower page token, so the list stopped.');
+          target.token = undefined; target.terminal = true; return;
+        }
         const remaining = 2000 - target.scanned;
         const scanned = result.subscriptions.slice(0, remaining);
         target.pages++; target.scanned += scanned.length; target.error = undefined;
@@ -202,11 +207,6 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
           target.token = undefined; stopAtLimit(target); return;
         }
         if (!result.nextPageToken) { target.complete = true; target.token = undefined; return; }
-        if (target.seen.has(result.nextPageToken) || !result.subscriptions.length) {
-          // This page's rows were usable and are already included above.
-          target.error = new Error('Tableau returned an invalid follower page token, so the list stopped.');
-          target.token = undefined; target.terminal = true; return;
-        }
         target.seen.add(result.nextPageToken); target.token = result.nextPageToken;
         if (target.scanned >= 2000 || target.pages >= 20) stopAtLimit(target);
       } catch (error) {
@@ -223,7 +223,7 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
     })().finally(() => { target.pending = undefined; });
     return target.pending;
   }
-  const positives = (metricId: string) => view!.invalidated.has(metricId) || view!.site.error instanceof PulseContractError ? [] : view!.site.records.filter(record => record.metricId === metricId);
+  const siteRows = (metricId: string) => view!.site.records.filter(record => record.metricId === metricId);
   // A new count, mutation, or refresh may discard a target while its page is in flight.
   const chosen = new Map<string, TargetCoverage>();
   if (!view.discovered) {
@@ -257,21 +257,22 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
   const entries = [];
   for (const metricId of metricIds) {
     if (siteCovered(metricId)) {
-      entries.push({ metricId, subscriptions: reconcileSubscriptionRows(positives(metricId)), complete: true, canLoadMore: false }); continue;
+      entries.push({ metricId, subscriptions: reconcileSubscriptionRows(siteRows(metricId)), complete: true, canLoadMore: false }); continue;
     }
     // A mutation touched this metric after its evidence was chosen, so that evidence cannot be reported.
     const target = chosen.get(metricId);
     if (!target || view.targeted.get(metricId) !== target) {
       entries.push({ metricId, subscriptions: null, complete: false, canLoadMore: true, diagnostic: { message: CHANGED_WHILE_LOADING } }); continue;
     }
-    // Direct rows take priority over site discovery. Compare the whole fetched
-    // boundary page before limiting positives to the admitted prefix.
-    const evidence = target.complete ? target.records : [...target.records, ...positives(metricId)];
-    const limit = Math.min(2000, evidence.length);
-    const boundary = target.complete || view.invalidated.has(metricId) ? [] :
-      view.site.overflow?.filter(record => record.metricId === metricId) ?? [];
-    const records = target.error instanceof PulseContractError ? []
-      : reconcileSubscriptionRows([...evidence, ...(target.overflow ?? []), ...boundary]).slice(0, limit);
+    // Incomplete direct reads can use site evidence. A later malformed page
+    // disqualifies site positives without erasing contradictions already seen.
+    const useSite = !target.complete && !view.invalidated.has(metricId);
+    const site = useSite ? siteRows(metricId) : [];
+    const admitted = target.records.length + (view.site.error instanceof PulseContractError ? 0 : site.length);
+    const boundary = useSite ? view.site.overflow?.filter(record => record.metricId === metricId) ?? [] : [];
+    const records = target.error instanceof PulseContractError ? [] : reconcileSubscriptionRows([
+      ...target.records, ...site, ...(target.overflow ?? []), ...boundary,
+    ]).slice(0, Math.min(2000, admitted));
     const hasEvidence = target.complete || records.length > 0;
     const canLoadMore = !target.complete && !target.terminal && target.pages < 20 && target.scanned < 2000;
     entries.push({ metricId, subscriptions: hasEvidence ? records : null, complete: target.complete, canLoadMore, ...(!target.complete ? { diagnostic: { message: target.error instanceof Error ? target.error.message : MORE_FOLLOWERS } } : {}) });

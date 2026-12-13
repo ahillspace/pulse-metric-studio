@@ -36,6 +36,24 @@ test('a targeted read cannot attribute a follower from another metric to the req
   assert.equal(state.availabilityByMetricId.metric?.relationshipStatus, 'unavailable');
 });
 
+test('a malformed site continuation cannot confirm a previously disputed direct subscription', async () => {
+  globalThis.fetch = async input => {
+    const params = new URL(String(input)).searchParams;
+    const targeted = params.has('metric_id');
+    if (params.has('page_token')) return targeted
+      ? Response.json({}, { status: 403 })
+      : Response.json({ subscriptions: [], next_page_token: {} });
+    return Response.json({
+      subscriptions: [{ id: 'shared', metric_id: 'metric', follower: targeted ? { user_id: session.userId } : { group_id: 'other' } }],
+      next_page_token: 'last',
+    });
+  };
+  for (const continueCoverage of [false, true]) {
+    const state = await getFollowState(session, session.userId, [], ['metric'], { detail: true, continueCoverage });
+    assert.equal(state.userFollowsByMetricId.metric, undefined);
+  }
+});
+
 test('a malformed continuation cannot leave a conflicting subscription confirmed', async () => {
   globalThis.fetch = async input => {
     const params = new URL(String(input)).searchParams;

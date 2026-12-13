@@ -311,12 +311,16 @@ test('invalid repeated continuation is terminal for its metric', async () => {
   const dependencies: SubscriptionDependencies = { ...isolated,
     listSubscriptionPage: async (_session, input) => {
       calls++;
-      return input.metricId ? { subscriptions: [{ metricId: input.metricId, follower: { id: 'user', type: 'USER' } }], nextPageToken: 'repeated' } : { subscriptions: [], nextPageToken: null };
+      return input.metricId ? { subscriptions: [
+        { metricId: input.metricId, follower: { id: 'user', type: 'USER' } },
+        ...(input.pageToken ? [{ metricId: input.metricId, follower: { id: 'late', type: 'USER' as const } }] : []),
+      ], nextPageToken: 'repeated' } : { subscriptions: [], nextPageToken: null };
     },
   };
   const first = await getFollowState(session, 'user', [], ['a'], { detail: true }, dependencies);
   assert.equal(calls, 3);
   assert.equal(first.userFollowsByMetricId.a, true);
+  assert.deepEqual(first.userFollowerIdsByMetricId.a, ['user']);
   assert.equal(first.availabilityByMetricId.a?.canLoadMore, false);
   assert.match(first.errors.join(' '), /invalid/i);
   await getFollowState(session, 'user', [], ['a'], { detail: true, continueCoverage: true }, dependencies);
