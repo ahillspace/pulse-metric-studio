@@ -432,6 +432,9 @@ function regionalInventory() {
 test("a Follow retry identifies which same-name regional metric was unsent", async (t) => {
   const fixture = await setup(t, "regional-follow");
   const source = regionalInventory();
+  const metrics = source.definitions[0].metrics;
+  metrics[0].filters = [{ field: "Today", operator: "OPERATOR_EQUAL", categorical_values: [{ string_value: " " }] }];
+  metrics.push({ ...metrics[0], metricId: "literal", name: "Revenue - Month to date", timeframeLabel: "Today", filters: [] });
   useRegistry.getState().invalidateTargets();
   t.after(() => useRegistry.getState().invalidateTargets(session));
   useRegistry.setState({ inventory: source, followState: null, loading: false });
@@ -439,7 +442,7 @@ test("a Follow retry identifies which same-name regional metric was unsent", asy
   t.mock.method(registryApi, "followState", async () => completeReadState());
   const follow = t.mock.method(registryApi, "follow", async (_context: unknown, operations: Parameters<RegistryApi["follow"]>[1]) => ({
     results: operations.map(({ metricId, target }) => ({
-      metricId, targetId: target.id, targetKind: target.kind, status: "failed", ok: false, sent: metricId === "variant-0",
+      metricId, targetId: target.id, targetKind: target.kind, status: "failed", ok: false, sent: metricId !== "variant-1",
     })),
   }));
   const renderer = await fixture.mount();
@@ -452,13 +455,14 @@ test("a Follow retry identifies which same-name regional metric was unsent", asy
   });
   await submit("Follow");
   const rows = renderer.root.findByProps({ "aria-label": "Subscription results" }).findAllByType("li");
-  assert.deepEqual(rows.map(row => row.findByType("strong").children.join("")), [
-    "Revenue - Month to date - Region: East", "Revenue - Month to date - Region: West",
-  ]);
-  assert.deepEqual(rows.map(row => row.children.some(text => typeof text === "string" && text.includes("Included in retry"))), [false, true]);
+  const labels = rows.map(row => row.findByType("strong").children.join(""));
+  assert.equal(new Set(labels).size, 3);
+  const marked = rows.filter(row => row.children.some(text => typeof text === "string" && text.includes("Included in retry")));
+  assert.equal(marked.length, 1);
+  assert.equal(marked[0].findByType("strong").children.join(""), "Revenue - Region: West - Month to date");
   await submit("Retry 1 unsent");
-  assert.deepEqual(follow.mock.calls.map(call => call.arguments[1].map(op => op.metricId)), [
-    ["variant-0", "variant-1"], ["variant-1"],
+  assert.deepEqual(follow.mock.calls.map(call => call.arguments[1].map(op => op.metricId).sort()), [
+    ["literal", "variant-0", "variant-1"], ["variant-1"],
   ]);
 });
 

@@ -20,7 +20,7 @@ import {
   FollowersList,
   flattenMetrics,
   cleanName,
-  previewSourceLabel,
+  metricSelectionLabel,
   siblingMetricLabels,
   reviewedMetricLabel,
   reviewedDefinitionLabel,
@@ -212,13 +212,8 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
     .filter((metric): metric is PulseRegistryMetric => Boolean(metric))
     .map((metric) => ({
       id: metric.metricId,
-      label: siblingLabels.get(metric.metricId)?.review ?? previewSourceLabel(
-        metric.name,
-        definitionById.get(metric.definitionId)?.name ?? metric.name,
-        metric.metricId,
-        metric.timeframeLabel ?? "",
-      ),
-    })), [selectedMetricIds, metricById, definitionById, siblingLabels]);
+      label: metricSelectionLabel(siblingLabels.get(metric.metricId)?.row ?? metric.name, metric.timeframeLabel),
+    })), [selectedMetricIds, metricById, siblingLabels]);
   const allDisplayedExpanded =
     displayedDefinitions.length > 0 &&
     displayedDefinitions.every((definition) =>

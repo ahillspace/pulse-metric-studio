@@ -63,7 +63,7 @@ export function MetricRow({
       <input
         className="metric-source-checkbox"
         type="checkbox"
-        aria-label={metricSelectionLabel(label, variant.timeframeLabel)}
+        aria-label={`Select ${metricSelectionLabel(label, variant.timeframeLabel)}`}
         checked={selected}
         onChange={(event) => onSelectionChange(event.target.checked)}
       />
@@ -488,8 +488,9 @@ function metricLabelKey(text: string): string {
   return text.replace(/[ \t\r\n]+/g, " ").trim();
 }
 
-function metricSelectionLabel(row: string, timeframe: string): string {
-  return `Select ${row} - ${timeframe}`;
+export function metricSelectionLabel(row: string, timeframeLabel: string): string {
+  const timeframe = timeframeLabel.trim();
+  return timeframe ? `${row} - ${timeframe}` : row;
 }
 
 type MetricLabels = { row: string; review: string };
@@ -805,9 +806,7 @@ export function previewSourceLabel(
   metricId: string,
   timeframeLabel: string,
 ): string {
-  const base = metricDisplayName(name, definitionName, metricId);
-  const timeframe = timeframeLabel.trim();
-  return timeframe ? `${base} - ${timeframe}` : base;
+  return metricSelectionLabel(metricDisplayName(name, definitionName, metricId), timeframeLabel);
 }
 
 export function safeDomId(value: string): string {
