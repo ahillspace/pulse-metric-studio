@@ -118,6 +118,23 @@ for (const { name, disconnect, target, connected } of [
   });
 }
 
+test("deleting another profile keeps the active owner's choices when reloading fails", async (t) => {
+  const card = await openConnections(t);
+  await card.startup;
+  const refresh = deferred<never>();
+  t.mock.method(api, "datasources", () => refresh.promise, { times: 1 });
+  await card.remove("other");
+  const pending = useConnection.getState();
+  await act(async () => { refresh.reject(new Error("Reload failed")); });
+
+  assert.deepEqual(card.options(), ["", session.connectionId]);
+  assert.equal(pending.loadingDatasources, true);
+  assert.deepEqual(pending.datasources, card.sources);
+  assert.deepEqual(useConnection.getState().session, session);
+  assert.deepEqual(useConnection.getState().datasources, card.sources);
+  assert.deepEqual(card.view.root.findByProps({ role: "alert" }).children, ["Reload failed"]);
+});
+
 for (const phase of ["startup", "retry"]) {
   for (const succeeds of [true, false]) {
     test(`saved connection deletion waits until ${phase} restore ${succeeds ? "succeeds" : "fails"}`, async (t) => {

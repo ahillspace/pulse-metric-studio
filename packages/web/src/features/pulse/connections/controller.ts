@@ -43,6 +43,22 @@ export function createConnectionController(
   let ownerRevision = 0;
   let authenticationExpiry: { before: number; after: number } | null = null;
 
+  function statusUpdate(
+    status: Awaited<ReturnType<typeof transport.status>>,
+    disconnectedError: string | null = null,
+  ) {
+    const current: ConnectionState = store.getState();
+    const session = status.connected ? status.session ?? null : null;
+    const sameOwner = session && sessionOwnerKey(session) === sessionOwnerKey(current.session);
+    return {
+      checked: true,
+      session,
+      reachable: status.reachable !== false,
+      error: status.availabilityError ?? (session ? null : disconnectedError),
+      datasources: sameOwner ? current.datasources : [],
+    };
+  }
+
   function clearSession(error: string | null = null): void {
     authenticationExpiry = null;
     generation++;
@@ -78,12 +94,7 @@ export function createConnectionController(
         const status = await transport.status({ restore });
         if (request !== generation) return;
         authenticationExpiry = null;
-        set({
-          checked: true,
-          session: status.connected ? (status.session ?? null) : null,
-          reachable: status.reachable !== false,
-          error: status.availabilityError ?? null,
-        });
+        set(statusUpdate(status));
         if (get().session && get().reachable) await get().loadDatasources();
       } catch (error) {
         if (request === generation)
@@ -223,12 +234,10 @@ export function createConnectionController(
       generation++;
       accessRequest++;
       sourceRequest++;
-      const active = status.connected ? status.session ?? null : null;
-      set({ checked: true, session: active, reachable: status.reachable !== false,
-        error: status.availabilityError ?? (active ? null : get().error),
-        datasources: [], loadingDatasources: false, accessChecking: false });
-      if (active && get().reachable) await get().loadDatasources();
-      return active !== null;
+      const update = statusUpdate(status, get().error);
+      set({ ...update, loadingDatasources: false, accessChecking: false });
+      if (update.session && update.reachable) await get().loadDatasources();
+      return update.session !== null;
     },
   }));
   let observedOwner = sessionOwnerKey(store.getState().session);

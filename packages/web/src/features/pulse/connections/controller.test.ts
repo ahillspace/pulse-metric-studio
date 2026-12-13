@@ -410,6 +410,55 @@ for (const result of ["throws", "unreachable", "disconnected"] as const) {
   });
 }
 
+for (const next of [null, { ...session, connectionId: "other" }]) {
+  test(`status retry drops loaded choices on ${next ? "an unreachable replacement" : "session loss"}`, async () => {
+    const choices = [{ luid: "old", name: "Old", projectName: "" }];
+    let checks = 0;
+    let loads = 0;
+    const store = createConnectionController({
+      status: async () => {
+        if (++checks === 1) throw new Error("Status unavailable");
+        return next ? { connected: true, session: next, reachable: false } : { connected: false };
+      },
+      disconnect: async () => ({ ok: true }),
+      datasources: async () => { loads++; return { datasources: choices }; },
+    });
+    await store.getState().connected(session, session.connectionId);
+    await store.getState().init();
+    assert.deepEqual(store.getState().datasources, choices);
+    await store.getState().init();
+    assert.deepEqual(store.getState().session, next);
+    assert.deepEqual(store.getState().datasources, []);
+    assert.equal(loads, 1);
+  });
+}
+
+test("a new activation never exposes the previous session's choices during a failed retry load", async () => {
+  const sources = { datasources: [{ luid: "old", name: "Old", projectName: "" }] };
+  const reload = deferred<typeof sources>();
+  const next = { ...session, sessionGeneration: session.sessionGeneration + 1 };
+  let calls = 0;
+  const store = createConnectionController({
+    status: async () => ({ connected: true, session: next }),
+    disconnect: async () => ({ ok: true }),
+    datasources: async () => ++calls === 1 ? sources : reload.promise,
+  });
+  await store.getState().connected(session, session.connectionId);
+  const exposed: string[] = [];
+  store.subscribe((state) => {
+    if (state.session?.sessionGeneration === next.sessionGeneration)
+      exposed.push(...state.datasources.map((source) => source.luid));
+  });
+  const retry = store.getState().init();
+  await Promise.resolve();
+  assert.equal(store.getState().loadingDatasources, true);
+  reload.reject(new Error("Reload failed"));
+  await retry;
+  assert.deepEqual(store.getState().session, next);
+  assert.equal(store.getState().error, "Reload failed");
+  assert.deepEqual(exposed, []);
+});
+
 test("a retired datasource completion cannot clear a subsequent load indicator", async () => {
   const old = deferred<{ datasources: Array<{ luid: string; name: string; projectName: string }> }>();
   const current = deferred<{ datasources: Array<{ luid: string; name: string; projectName: string }> }>();
