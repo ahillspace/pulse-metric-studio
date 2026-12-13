@@ -343,3 +343,54 @@ for (const scenario of ['failure', 'repeat', 'malformed', 'page-limit', 'item-li
     assert.equal(calls, scenario === 'page-limit' ? 1 : 2);
   });
 }
+
+for (const source of ['exact read', 'displayed row', 'cutoff', 'failed detail', 'pending refresh'] as const) {
+  test(`opposing default flags block deletion (${source})`, async () => {
+    const variant = { id: 'A', definition_id: 'first', specification: { filters: [] }, is_default: false };
+    const primary = { ...variant, is_default: true };
+    const peer = { ...variant, id: 'peer' };
+    let initial = true;
+    const writes: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (init?.method === 'DELETE') {
+        writes.push(path);
+        return new Response(null, { status: 204 });
+      }
+      if (path.endsWith('/definitions')) return Response.json({ definitions: [
+        { metadata: { id: 'first' }, specification: { datasource: { id: 'datasource' } } },
+      ] });
+      if (path.endsWith('/metrics/A')) return source === 'failed detail'
+        ? Response.json({}, { status: 403 })
+        : Response.json({ metric: variant });
+      if (initial) return Response.json({ metrics: [peer, variant] });
+      if (source === 'cutoff') return Response.json({ metrics: [peer, null, primary] });
+      if (source === 'exact read' || source === 'failed detail') return Response.json({ metrics: [peer, { id: 'A', is_default: true }] });
+      return Response.json({ metrics: [peer, primary] });
+    };
+
+    const base = await loadPulseInventory(session, 'datasource');
+    const service = new PulseDeletionService();
+    const review = (snapshotId: string) => service.preview({ context, snapshotId, metricIds: ['A'], definitionIds: [], allowIncompleteInventory: true });
+    const prior = await review(base.snapshotId);
+    initial = false;
+    const refresh = loadPulseInventory(session, 'datasource', { refresh: true });
+    const update = (snapshotId: string) => patchPulseInventory(session, context, snapshotId, {
+      upserts: [{ definitionId: 'first', metric: base.definitions[0]!.metrics[1]! }],
+      removedMetricIds: [], removedDefinitionIds: [],
+    })!;
+    if (source === 'pending refresh') update(base.snapshotId);
+    const refreshed = await refresh;
+    const patch = source === 'exact read' || source === 'pending refresh' ? undefined : update(refreshed.snapshotId);
+    const snapshotId = patch?.snapshotId ?? refreshed.snapshotId;
+    await assert.rejects(review(snapshotId).then(plan => service.execute(plan)), { code: 'delete_selection_unavailable' });
+    await assert.rejects(service.execute(prior), { code: 'delete_selection_unavailable' });
+    assert.deepEqual(writes, []);
+    if (patch) assert.deepEqual(patch.upserts, []);
+    const inventory = getPulseInventorySnapshot(session, context, snapshotId);
+    assert.equal(inventory.definitions[0]!.inventoryStatus, 'partial');
+    assert.deepEqual(inventory.definitions[0]!.metrics.map(row => row.metricId), ['peer']);
+    assert.deepEqual([...getInventorySourceFacts(session, snapshotId, ['A', 'peer']).facts.keys()], ['peer']);
+    assert.deepEqual(update(snapshotId).upserts, []);
+  });
+}

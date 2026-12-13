@@ -40,6 +40,15 @@ export type InventoryFailure = PulseInventoryResponse['failures'][number];
 
 export type ExistingMetricsResult = Omit<PulseInventoryResponse, 'snapshotId'>;
 
+// An incomplete record can disprove an upsert without being fit for display.
+export interface OmittedMetricClaim { metricId: string; definitionId: string; isDefault: boolean | null }
+function defaultStatus(exact: unknown, listed?: unknown): boolean | null {
+  return typeof exact === 'boolean' ? exact : typeof listed === 'boolean' ? listed : null;
+}
+export function conflictingDefaultFlags(first: unknown, second: unknown): boolean {
+  return typeof first === 'boolean' && typeof second === 'boolean' && first !== second;
+}
+
 interface DefinitionCacheEntry {
   inventory: PulseDefinitionInventory;
   expiresAt: number;
@@ -56,7 +65,7 @@ export async function getExistingMetrics(
   options: {
     refresh?: boolean;
     disputedMetricIds?: Set<string>;
-    cutoffByDefinition?: Map<string, string[]>;
+    omittedClaims?: OmittedMetricClaim[];
     capture?: (definition: PulseDefinition, metric: PulseExactMetric, acquiredAt: number) => void;
   } = {},
 ): Promise<ExistingMetricsResult> {
@@ -147,7 +156,7 @@ export async function getExistingMetrics(
       const incomplete = !Array.isArray(listed) && listed.truncated;
       if (!Array.isArray(listed) && incomplete) {
         metricsTruncated = true;
-        if (listed.cutoffMetricIds) options.cutoffByDefinition?.set(definitionId, listed.cutoffMetricIds);
+        for (const row of listed.cutoffMetrics ?? []) options.omittedClaims?.push({ definitionId, ...row });
         const diagnostic = listed.diagnostic ?? { message: 'Pulse metric inventory is incomplete.' };
         if (listed.conflictingMetricIds?.length) {
           for (const metricId of listed.conflictingMetricIds) {
@@ -177,8 +186,8 @@ export async function getExistingMetrics(
             });
             return null;
           }
-          function rejectIdentity(record: PulseExactMetric, conflict: string) {
-            const diagnostic = { message: `Pulse metric inventory record has conflicting ${conflict} identity.` };
+          function rejectConflict(record: PulseExactMetric, conflict: string) {
+            const diagnostic = { message: `Pulse metric inventory record has conflicting ${conflict}.` };
             for (const id of new Set([metricId, stringValue(record.id), stringValue(record.metadata?.id)])) {
               if (!id) continue;
               options.disputedMetricIds?.add(id);
@@ -190,7 +199,7 @@ export async function getExistingMetrics(
           const listedMetric = summary as PulseExactMetric;
           const listedDefinitionId = metricDefinitionId(listedMetric);
           const conflict = metricIdentityConflict(listedMetric, metricId, definitionId, session.siteId);
-          if (conflict) return rejectIdentity(listedMetric, conflict);
+          if (conflict) return rejectConflict(listedMetric, `${conflict} identity`);
           try {
             metric = listedDefinitionId && metricSpecification(listedMetric) && typeof listedMetric.is_default === 'boolean'
               ? listedMetric
@@ -198,6 +207,7 @@ export async function getExistingMetrics(
           } catch (error) {
             if (error instanceof TableauError && error.kind === 'auth')
               throw error;
+            options.omittedClaims?.push({ definitionId, metricId, isDefault: defaultStatus(listedMetric.is_default) });
             failures.push({
               definitionId,
               metricId,
@@ -208,15 +218,15 @@ export async function getExistingMetrics(
           }
           try {
             const conflict = metricIdentityConflict(metric, metricId, definitionId, session.siteId);
-            if (conflict) return rejectIdentity(metric, conflict);
+            if (conflict) return rejectConflict(metric, `${conflict} identity`);
+            if (conflictingDefaultFlags(listedMetric.is_default, metric.is_default)) return rejectConflict(metric, 'default flags');
             if (!metricDefinitionId(metric)) throw new Error(`Exact metric ${metricId} is missing its definition identifier.`);
+            const variant = exactMetricVariant(metricId, listedMetric, metric);
             options.capture?.(definition, metric, definitionAcquiredAt.get(inventory) ?? Date.now());
-            return exactMetricVariant(
-              metricId,
-              summaryRecord as Parameters<typeof exactMetricVariant>[1],
-              metric,
-            );
+            return variant;
           } catch (error) {
+            const isDefault = defaultStatus(metric.is_default, listedMetric.is_default);
+            options.omittedClaims?.push({ definitionId, metricId, isDefault });
             failures.push({
               definitionId,
               metricId,
@@ -291,12 +301,7 @@ export function exactMetricVariant(
     specification.measurement_period ?? null,
   );
   const comparison = structuredClone(specification.comparison ?? null);
-  const isDefault =
-    typeof metric.is_default === 'boolean'
-      ? metric.is_default
-      : typeof summary.is_default === 'boolean'
-        ? summary.is_default
-        : null;
+  const isDefault = defaultStatus(metric.is_default, summary.is_default);
   const scopedState: MetricVariant['scopedState'] =
     filters.length > 0
       ? 'filtered'

@@ -4,7 +4,7 @@ import type { PulseDraftContext, PulseInventoryResponse, PulseInventoryPatch } f
 import type { PulseDefinition, PulseExactMetric } from '../pulse/pulse-client.js';
 import { requirePulseOwner } from './context.js';
 import { PulseApplicationError } from './errors.js';
-import { getExistingMetrics } from './inventory.js';
+import { conflictingDefaultFlags, getExistingMetrics, type ExistingMetricsResult, type OmittedMetricClaim } from './inventory.js';
 import { defaultDependencies } from './registry-dependencies.js';
 
 const MAX_SNAPSHOTS_PER_SESSION = 32;
@@ -16,7 +16,8 @@ interface InventorySnapshot {
   inventory: PulseInventoryResponse;
   facts: Map<string, InventorySourceFact>;
   disputedMetricIds: Set<string>;
-  cutoffByDefinition: Map<string, string[]>;
+  omittedClaims: OmittedMetricClaim[];
+  lastCleanRead: number;
 }
 interface Changes { upserts: PulseInventoryPatch['upserts']; removedMetricIds: string[]; removedDefinitionIds: string[] }
 interface OwnerState { lifetimeId: string; readGeneration: number; revision: number; sequence: number; latest?: InventorySnapshot; journal: Array<{ sequence: number; changes: Changes; conflicts: PulseInventoryResponse['failures'] }>; pendingReads: Map<string, number>; deletedMetrics: Map<string, number>; deletedDefinitions: Map<string, number>; activeMutations: Map<string, { sequence: number; count: number }> }
@@ -33,18 +34,19 @@ function stateFor(session: TableauSession, owner: PulseDraftContext): OwnerState
   if (!state) { state = { lifetimeId: randomUUID(), readGeneration: 0, revision: 0, sequence: 0, journal: [], pendingReads: new Map(), deletedMetrics: new Map(), deletedDefinitions: new Map(), activeMutations: new Map() }; retained.states.set(key, state); }
   return state;
 }
-function retain(session: TableauSession, snapshot: InventorySnapshot): PulseInventoryResponse {
-  const retained = snapshots.get(session) ?? new Map();
-  // A later clean inventory can authorize a new review, never revive an old
-  // review whose individual metric identity was disproved in this lifetime.
-  if (snapshot.disputedMetricIds.size && !retained.has(snapshot.inventory.snapshotId)) {
-    for (const prior of retained.values()) {
-      if (prior.inventory.lifetimeId !== snapshot.inventory.lifetimeId) continue;
-      for (const { metrics } of prior.inventory.definitions) {
-        for (const { metricId } of metrics) if (snapshot.disputedMetricIds.has(metricId)) prior.disputedMetricIds.add(metricId);
-      }
+// A late conflict can disprove earlier reviews. A newer clean view still
+// authorizes its own reviews, even if its request finished first.
+function invalidateReviews(session: TableauSession, lifetimeId: string, disputed: Set<string>, generation: number): void {
+  if (!disputed.size) return;
+  for (const prior of snapshots.get(session)?.values() ?? []) {
+    if (prior.inventory.lifetimeId !== lifetimeId || prior.lastCleanRead > generation) continue;
+    for (const { metrics } of prior.inventory.definitions) {
+      for (const { metricId } of metrics) if (disputed.has(metricId)) prior.disputedMetricIds.add(metricId);
     }
   }
+}
+function retain(session: TableauSession, snapshot: InventorySnapshot): PulseInventoryResponse {
+  const retained = snapshots.get(session) ?? new Map();
   retained.set(snapshot.inventory.snapshotId, snapshot);
   snapshots.set(session, retained);
   const states = owners.get(session)?.states;
@@ -59,44 +61,53 @@ function retain(session: TableauSession, snapshot: InventorySnapshot): PulseInve
   }
   return structuredClone(snapshot.inventory);
 }
-// Deletion and source facts use metric IDs alone. No definition can claim a shared ID.
-function omitAmbiguousMetrics({ inventory, facts, disputedMetricIds: ambiguous, cutoffByDefinition }: InventorySnapshot): void {
-  const ownerById = new Map<string, string>();
-  function claim(metricId: string, definitionId: string): void {
-    const owner = ownerById.get(metricId);
-    if (owner !== undefined && owner !== definitionId) ambiguous.add(metricId);
-    ownerById.set(metricId, definitionId);
+// Deletion and source facts use metric IDs alone. Compare claims before an
+// upsert can replace a known owner or default flag in the same view.
+function reconcileClaims(inventory: ExistingMetricsResult, omitted: OmittedMetricClaim[], disputed: Set<string>, updates: Changes[]) {
+  const claims = new Map<string, { definitionId: string; isDefault: boolean | null }>();
+  function claim(metricId: string, definitionId: string, isDefault: boolean | null) {
+    const previous = claims.get(metricId);
+    if (previous && (previous.definitionId !== definitionId || conflictingDefaultFlags(previous.isDefault, isDefault))) {
+      disputed.add(metricId);
+    } else if (!previous || previous.isDefault === null) claims.set(metricId, { definitionId, isDefault });
   }
-  for (const [definitionId, ids] of cutoffByDefinition) for (const id of ids) claim(id, definitionId);
-  // A patch cannot resolve competing claims omitted from the same inventory view.
-  for (const { metricId, definitionId } of inventory.failures) if (metricId) claim(metricId, definitionId);
-  const alreadyReported = new Set(ambiguous);
+  for (const row of omitted) claim(row.metricId, row.definitionId, row.isDefault);
   for (const { definitionId, metrics } of inventory.definitions) {
-    for (const { metricId } of metrics) claim(metricId, definitionId);
+    for (const { metricId, isDefault } of metrics) claim(metricId, definitionId, isDefault);
   }
+  for (const changes of updates) {
+    for (const { definitionId, metric } of changes.upserts) claim(metric.metricId, definitionId, metric.isDefault);
+    apply(inventory, changes, omitted);
+  }
+}
+function omitAmbiguousMetrics({ inventory, facts, disputedMetricIds: ambiguous }: InventorySnapshot): void {
   if (!ambiguous.size) return;
+  const reported = new Set(inventory.failures.map(failure => failure.metricId));
   for (const metricId of ambiguous) facts.delete(metricId);
   for (const definition of inventory.definitions) {
     definition.metrics = definition.metrics.filter(({ metricId }) => {
       if (!ambiguous.has(metricId)) return true;
       definition.inventoryStatus = 'partial';
-      if (!alreadyReported.has(metricId)) inventory.failures.push({
+      if (!reported.has(metricId)) inventory.failures.push({
         definitionId: definition.definitionId, metricId, stage: 'parse_metric',
-        diagnostic: { message: 'Pulse returned the same metric ID under multiple definitions.' },
+        diagnostic: { message: 'Pulse returned conflicting definitions or default flags for the same metric ID.' },
       });
       return false;
     });
   }
 }
-function apply(inventory: PulseInventoryResponse, changes: Changes): void {
+function apply(inventory: ExistingMetricsResult, changes: Changes, omitted: OmittedMetricClaim[]): void {
   inventory.definitions = inventory.definitions.filter(definition => !changes.removedDefinitionIds.includes(definition.definitionId));
   // A confirmed variant still identifies its owner if a refresh omitted its parent.
   const visible = new Set(inventory.definitions.map(definition => definition.definitionId));
   for (const { definitionId, metric } of changes.upserts) {
-    if (!visible.has(definitionId)) inventory.failures.push({
-      definitionId, metricId: metric.metricId, stage: 'parse_metric',
-      diagnostic: { message: 'The metric definition is absent from the current inventory.' },
-    });
+    if (!visible.has(definitionId)) {
+      omitted.push({ definitionId, metricId: metric.metricId, isDefault: metric.isDefault });
+      inventory.failures.push({
+        definitionId, metricId: metric.metricId, stage: 'parse_metric',
+        diagnostic: { message: 'The metric definition is absent from the current inventory.' },
+      });
+    }
   }
   for (const definition of inventory.definitions) {
     definition.metrics = definition.metrics.filter(metric => !changes.removedMetricIds.includes(metric.metricId));
@@ -120,35 +131,44 @@ export async function loadPulseInventory(session: TableauSession, datasourceLuid
   try {
   const facts = new Map<string, InventorySourceFact>();
   const disputedMetricIds = new Set<string>();
-  const cutoffByDefinition = new Map<string, string[]>();
-  const result = await getExistingMetrics(session, datasourceLuid, defaultDependencies, { ...options, disputedMetricIds, cutoffByDefinition, capture: (definition, metric, acquiredAt) => {
+  const omittedClaims: OmittedMetricClaim[] = [];
+  const result = await getExistingMetrics(session, datasourceLuid, defaultDependencies, { ...options, disputedMetricIds, omittedClaims, capture: (definition, metric, acquiredAt) => {
     const id = String(metric.id ?? metric.metadata?.id ?? '');
     facts.set(id, structuredClone({ definition, metric, acquiredAt }));
   } });
   requirePulseOwner(owner, session);
   if (getSessionContext(session) !== sessionContext || session.userId !== userId) throw refreshRequired();
-  if (generation !== state.readGeneration && state.latest) return structuredClone(state.latest.inventory);
-  const inventory: PulseInventoryResponse = { ...result, lifetimeId: state.lifetimeId, snapshotId: randomUUID(), viewId: randomUUID(), revision: ++state.revision };
+  const pending = state.journal.filter(entry => entry.sequence > startedSequence);
+  reconcileClaims(result, omittedClaims, disputedMetricIds, pending.map(entry => entry.changes));
   // A read already in flight can see either side of a newer conflict, or neither.
   const replayed = new Set<string>();
-  for (const entry of state.journal) {
-    if (entry.sequence <= startedSequence) continue;
-    apply(inventory, entry.changes);
+  for (const entry of pending) {
     for (const failure of entry.conflicts) {
       const key = JSON.stringify([failure.definitionId, failure.metricId]);
       if (replayed.has(key)) continue;
       replayed.add(key);
       if (failure.metricId) disputedMetricIds.add(failure.metricId);
-      inventory.failures.push(failure);
-      const definition = inventory.definitions.find(node => node.definitionId === failure.definitionId);
+      result.failures.push(failure);
+      const definition = result.definitions.find(node => node.definitionId === failure.definitionId);
       if (definition?.inventoryStatus === 'complete') definition.inventoryStatus = 'partial';
     }
   }
+  invalidateReviews(session, state.lifetimeId, disputedMetricIds, generation);
+  if (generation !== state.readGeneration && state.latest) {
+    // A partial view may omit the disputed ID and receive it through a later patch.
+    if (state.latest.lastCleanRead <= generation) {
+      for (const id of disputedMetricIds) state.latest.disputedMetricIds.add(id);
+    }
+    return structuredClone(state.latest.inventory);
+  }
+  const inventory: PulseInventoryResponse = { ...result, lifetimeId: state.lifetimeId, snapshotId: randomUUID(), viewId: randomUUID(), revision: ++state.revision };
   // A partial read may be missing the competing definition.
-  if (inventory.truncated || inventory.failures.length) {
+  const partial = inventory.truncated || inventory.failures.length > 0 || disputedMetricIds.size > 0;
+  const lastCleanRead = partial ? state.latest?.lastCleanRead ?? 0 : generation;
+  if (partial) {
     for (const id of state.latest?.disputedMetricIds ?? []) disputedMetricIds.add(id);
   }
-  const snapshot = { owner: structuredClone(owner), sessionContext, userId, inventory, facts, disputedMetricIds, cutoffByDefinition };
+  const snapshot = { owner: structuredClone(owner), sessionContext, userId, inventory, facts, disputedMetricIds, omittedClaims, lastCleanRead };
   omitAmbiguousMetrics(snapshot);
   // Merge original acquisition facts for local rows that a pending refresh could not yet list.
   for (const [id, fact] of state.latest?.facts ?? []) if (!facts.has(id) && inventory.definitions.some(definition => definition.metrics.some(metric => metric.metricId === id))) facts.set(id, structuredClone(fact));
@@ -214,7 +234,9 @@ export function patchPulseInventory(session: TableauSession, owner: PulseDraftCo
   if (admittedSequence !== undefined) changes.upserts = changes.upserts.filter(upsert =>
     (state.deletedMetrics.get(upsert.metric.metricId) ?? -1) <= admittedSequence && (state.deletedDefinitions.get(upsert.definitionId) ?? -1) <= admittedSequence);
   const inventory = structuredClone(latest.inventory), facts = structuredClone(latest.facts);
-  apply(inventory, changes);
+  const disputedMetricIds = new Set(latest.disputedMetricIds);
+  const omittedClaims = [...latest.omittedClaims];
+  reconcileClaims(inventory, omittedClaims, disputedMetricIds, [changes]);
   for (const id of changes.removedMetricIds) facts.delete(id);
   for (const [id, fact] of facts) if (changes.removedDefinitionIds.includes(String(fact.definition.metadata?.id ?? ''))) facts.delete(id);
   for (const upsert of changes.upserts) {
@@ -226,11 +248,11 @@ export function patchPulseInventory(session: TableauSession, owner: PulseDraftCo
   const sequence = ++state.sequence;
   for (const id of changes.removedMetricIds) state.deletedMetrics.set(id, sequence);
   for (const id of changes.removedDefinitionIds) state.deletedDefinitions.set(id, sequence);
-  const disputedMetricIds = new Set(latest.disputedMetricIds);
-  const snapshot = { ...latest, inventory, facts, disputedMetricIds };
+  const snapshot = { ...latest, inventory, facts, disputedMetricIds, omittedClaims };
   const disputedUpserts = new Set<string>();
   if (changes.upserts.length) {
     omitAmbiguousMetrics(snapshot);
+    invalidateReviews(session, state.lifetimeId, disputedMetricIds, state.readGeneration);
     for (const { metric } of changes.upserts) if (disputedMetricIds.has(metric.metricId)) disputedUpserts.add(metric.metricId);
     changes.upserts = changes.upserts.filter(({ metric }) => !disputedUpserts.has(metric.metricId));
   }

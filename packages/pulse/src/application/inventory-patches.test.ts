@@ -117,3 +117,52 @@ test('a later ownership conflict blocks an open metric deletion without invalida
   const newReview = await service.preview({ ...plan, snapshotId: fresh.snapshotId });
   assert.equal(newReview.targets[0]!.definitionId, 'second');
 });
+
+for (const newer of ['clean', 'partial', 'missing row']) test(`a late conflict closes earlier reviews while preserving the newer view (${newer})`, async t => {
+  const session: TableauSession = { serverUrl: 'https://refresh.test', siteContentUrl: 'site', siteId: 'site', userId: 'user', token: 'token', apiVersion: '3.27' };
+  const context = { connectionId: 'connection', serverUrl: session.serverUrl, siteId: 'site', datasourceLuid: 'datasource' };
+  const originalFetch = globalThis.fetch;
+  const pending = gate(), started = gate();
+  setSession(session, { connectionId: 'connection', patSecret: '' });
+  t.after(() => { pending.resolve(); globalThis.fetch = originalFetch; clearSession(); });
+  let lists = 0;
+  const writes: string[] = [];
+  const variant = { id: 'A', definition_id: 'first', is_default: false, specification: { filters: [] } };
+  globalThis.fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (init?.method === 'DELETE') {
+      writes.push(path);
+      return new Response(null, { status: 204 });
+    }
+    if (path.endsWith('/definitions')) return Response.json({ definitions: [
+      { metadata: { id: 'first' }, specification: { datasource: { id: 'datasource' } } },
+    ] });
+    if (++lists === 2) {
+      started.resolve();
+      await pending.promise;
+      return Response.json({ metrics: [variant, { ...variant, is_default: true }] });
+    }
+    if (lists === 3 && newer === 'missing row') return Response.json({ metrics: [], total_available: 1 });
+    return Response.json({ metrics: [variant], ...(lists === 3 && newer === 'partial' ? { total_available: 2 } : {}) });
+  };
+  const service = new PulseDeletionService();
+  const load = () => loadPulseInventory(session, 'datasource', { refresh: true });
+  const review = (snapshotId: string) => service.preview({ context, snapshotId, metricIds: ['A'], definitionIds: [], allowIncompleteInventory: false });
+  const prior = await review((await load()).snapshotId);
+  const late = load();
+  await started.promise;
+  const latest = await load();
+  pending.resolve();
+  assert.deepEqual(await late, latest);
+  await assert.rejects(service.execute(prior), { code: 'delete_selection_unavailable' });
+  assert.deepEqual(writes, []);
+  if (newer === 'clean') assert.equal((await review(latest.snapshotId)).targets[0]!.kind, 'metric');
+  else {
+    await assert.rejects(review(latest.snapshotId), { code: 'delete_selection_unavailable' });
+    const patch = patchPulseInventory(session, context, latest.snapshotId, {
+      upserts: [{ definitionId: 'first', metric: exactMetricVariant('A', {}, variant) }],
+      removedMetricIds: [], removedDefinitionIds: [],
+    })!;
+    assert.deepEqual(patch.upserts, []);
+  }
+});
