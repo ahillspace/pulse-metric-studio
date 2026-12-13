@@ -4,6 +4,9 @@ import { createConnectionController } from "./controller";
 import { api } from "../../../api/client";
 import { deferred, session } from "../testing/fixtures";
 import { replaceNativeCredential } from "./credential-replacement";
+import { useTestBrowserSession } from "../../../../test/browser-session";
+
+useTestBrowserSession();
 
 test("an old datasource lookup cannot replace a new connection", async () => {
   const first = deferred<{
