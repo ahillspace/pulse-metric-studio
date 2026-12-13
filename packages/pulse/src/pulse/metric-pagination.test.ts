@@ -138,11 +138,14 @@ for (const source of ['another definition', 'a local update'] as const) {
   });
 }
 
-test('a refresh already in flight preserves a conflicting local claim until a clean refresh', async () => {
+for (const owner of ['first', 'second']) test(`an in-flight read listing the ${owner} owner cannot settle a conflicting local claim`, async () => {
   mockDefinitionLists(definitionId => Response.json({
     metrics: [{ id: definitionId, definition_id: definitionId, specification: { filters: [] }, is_default: false }],
   }));
   const base = await loadPulseInventory(session, 'datasource');
+  mockDefinitionLists(definitionId => Response.json({
+    metrics: definitionId === owner ? [{ id: 'first', definition_id: definitionId, specification: { filters: [] }, is_default: false }] : [],
+  }));
   const pending = loadPulseInventory(session, 'datasource', { refresh: true });
   const patch = patchPulseInventory(session, context, base.snapshotId, {
     upserts: [{ definitionId: 'second', metric: base.definitions[0]!.metrics[0]! }],
@@ -153,7 +156,7 @@ test('a refresh already in flight preserves a conflicting local claim until a cl
   const deletion = new PulseDeletionService();
   await assert.rejects(deletion.preview({ ...request, snapshotId: (await pending).snapshotId }), { code: 'delete_selection_unavailable' });
   const fresh = await loadPulseInventory(session, 'datasource', { refresh: true });
-  assert.equal((await deletion.preview({ ...request, snapshotId: fresh.snapshotId })).targets[0]!.definitionId, 'first');
+  assert.equal((await deletion.preview({ ...request, snapshotId: fresh.snapshotId })).targets[0]!.definitionId, owner);
 });
 
 test('a repeated definition uses a single metric listing and retains its valid rows', async () => {
