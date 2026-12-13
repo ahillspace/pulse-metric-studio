@@ -19,7 +19,7 @@ export const SUBSCRIPTION_CALLS_PER_REQUEST = 1 + 2 * PULSE_FOLLOW_DETAIL_BATCH_
  */
 export const SUBSCRIPTION_READ_CONCURRENCY = 5;
 
-interface TargetCoverage { records: SubscriptionRecord[]; overflowIds?: Set<string>; complete: boolean; token?: string; seen: Set<string>; pages: number; scanned: number; version: number; demanded: boolean; terminal?: boolean; pending?: Promise<void>; error?: unknown }
+interface TargetCoverage { records: SubscriptionRecord[]; overflow?: SubscriptionRecord[]; complete: boolean; token?: string; seen: Set<string>; pages: number; scanned: number; version: number; demanded: boolean; terminal?: boolean; pending?: Promise<void>; error?: unknown }
 interface ViewCoverage {
   scope: 'site' | 'user'; metricIds: Set<string>; siteEligible: Set<string>; site: TargetCoverage; discovered: boolean; discovery?: Promise<void>;
   targeted: Map<string, TargetCoverage>; invalidated: Set<string>;
@@ -196,13 +196,9 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
         target.pages++; target.scanned += scanned.length; target.error = undefined;
         target.records.push(...scanned.filter(record => metricId || (record.metricId && captured.metricIds.has(record.metricId) && !captured.invalidated.has(record.metricId))));
         if (result.subscriptions.length > remaining) {
-          // Out-of-budget rows cannot establish presence. Retain only their keys
-          // so a partial site or target scan cannot confirm the same subscription.
-          target.overflowIds = new Set();
-          for (const row of result.subscriptions.slice(remaining)) {
-            if (row.id) target.overflowIds.add(row.id);
-            for (const claim of row.otherClaims ?? []) if (claim.id) target.overflowIds.add(claim.id);
-          }
+          // The rest of this received page can disprove an earlier claim, never
+          // establish a positive. Only keyed rows can affect another subscription.
+          target.overflow = result.subscriptions.slice(remaining).filter(row => row.id || row.otherClaims);
           target.token = undefined; stopAtLimit(target); return;
         }
         if (!result.nextPageToken) { target.complete = true; target.token = undefined; return; }
@@ -268,14 +264,14 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
     if (!target || view.targeted.get(metricId) !== target) {
       entries.push({ metricId, subscriptions: null, complete: false, canLoadMore: true, diagnostic: { message: CHANGED_WHILE_LOADING } }); continue;
     }
-    // Reconcile both bounded reads, giving direct evidence priority over site
-    // discovery when only part of the result fits.
-    // A malformed page can dispute an earlier row. Ordinary read failures still
-    // allow partial positives from prior pages.
+    // Direct rows take priority over site discovery. Compare the whole fetched
+    // boundary page before limiting positives to the admitted prefix.
     const evidence = target.complete ? target.records : [...target.records, ...positives(metricId)];
+    const limit = Math.min(2000, evidence.length);
+    const boundary = target.complete || view.invalidated.has(metricId) ? [] :
+      view.site.overflow?.filter(record => record.metricId === metricId) ?? [];
     const records = target.error instanceof PulseContractError ? []
-      : reconcileSubscriptionRows(evidence).slice(0, 2000).filter(({ id }) => !id ||
-        (!target.overflowIds?.has(id) && (target.complete || view.invalidated.has(metricId) || !view.site.overflowIds?.has(id))));
+      : reconcileSubscriptionRows([...evidence, ...(target.overflow ?? []), ...boundary]).slice(0, limit);
     const hasEvidence = target.complete || records.length > 0;
     const canLoadMore = !target.complete && !target.terminal && target.pages < 20 && target.scanned < 2000;
     entries.push({ metricId, subscriptions: hasEvidence ? records : null, complete: target.complete, canLoadMore, ...(!target.complete ? { diagnostic: { message: target.error instanceof Error ? target.error.message : MORE_FOLLOWERS } } : {}) });

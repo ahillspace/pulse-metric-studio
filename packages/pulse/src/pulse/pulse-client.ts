@@ -1030,11 +1030,10 @@ function subscriptionFollowers(
   const ids = new Set<string>();
   let name = '';
   const addIds = (type: PulseFollowerType | undefined, ...values: unknown[]) => {
-    for (const value of values) {
-      if (value == null) continue;
-      ids.add(stringValue(value));
-      if (type) types.add(type);
-    }
+    const provided = values.filter(value => value != null);
+    for (const value of provided) ids.add(stringValue(value));
+    if (provided.length && type) types.add(type);
+    return provided.length > 0;
   };
   for (const follower of [
     record.follower, subscription?.follower, record.subscriber, record.subject, record.user, record.group,
@@ -1043,15 +1042,15 @@ function subscriptionFollowers(
     if (!isRecord(follower)) continue;
     const user = firstRecord(follower.user);
     const group = firstRecord(follower.group);
-    addIds('USER', follower.user_id, follower.userId, user?.id, user?.luid);
-    addIds('GROUP', follower.group_id, follower.groupId, group?.id, group?.luid);
-    addIds(undefined, follower.follower_id, follower.followerId);
+    const hasUser = addIds('USER', follower.user_id, follower.userId, user?.id, user?.luid);
+    const hasGroup = addIds('GROUP', follower.group_id, follower.groupId, group?.id, group?.luid);
     // The outer id belongs to the subscription itself.
-    addIds(undefined, follower !== record ? follower.id : undefined, follower.luid);
+    const hasGeneric = addIds(undefined, follower.follower_id, follower.followerId, follower !== record ? follower.id : undefined, follower.luid);
+    if (!hasUser && !hasGroup && !hasGeneric) continue;
     if (follower === record.user) types.add('USER');
     if (follower === record.group) types.add('GROUP');
     for (const subject of [follower, user, group]) {
-      if (!subject) continue;
+      if (!subject || (subject !== follower && subject.id == null && subject.luid == null)) continue;
       for (const value of [subject.type, subject.subjectType, subject.kind]) {
         if (value != null) types.add(stringValue(value).toUpperCase());
       }

@@ -84,18 +84,18 @@ for (const independent of [false, true]) test(`resolve disputed site evidence at
   assert.ok(state.userFollowerIdsByMetricId.a?.includes('user-1'));
 });
 
-test('crossing the record limit does not split a disputed subscription from its earlier match', async () => {
+for (const agrees of [true, false]) test(`the overflow row can only disprove a match when it disagrees (agrees: ${agrees})`, async () => {
   const dependencies: SubscriptionDependencies = { ...isolated,
     listSubscriptionPage: async (_session, input) => {
       if (!input.metricId) return { subscriptions: [], nextPageToken: null };
       const subscriptions = Array.from({ length: 2000 }, (_, i) => ({
         id: String(i), metricId: 'a', follower: { id: `user-${i}`, type: 'USER' as const },
       }));
-      return { subscriptions: [...subscriptions, { id: '0', metricId: 'a', follower: { id: 'group', type: 'GROUP' } }], nextPageToken: null };
+      return { subscriptions: [...subscriptions, agrees ? subscriptions[0]! : { id: '0', metricId: 'a', follower: { id: 'group', type: 'GROUP' } }], nextPageToken: null };
     },
   };
   const state = await getFollowState(fixture(), 'user-0', [], ['a'], { detail: true }, dependencies);
-  assert.equal(state.userFollowsByMetricId.a, undefined);
+  assert.equal(state.userFollowsByMetricId.a, agrees ? true : undefined);
   assert.ok(state.userFollowerIdsByMetricId.a?.includes('user-1'));
   assert.equal(state.coverage?.canLoadMore, false);
 });

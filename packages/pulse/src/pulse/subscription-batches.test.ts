@@ -169,6 +169,11 @@ for (const [scenario, rows] of Object.entries({
     { id: 'c', follower: { user_id: 'recipient-c' } },
     { id: 'b', follower: { user_id: 'recipient-b' } },
   ],
+  'empty sibling wrappers': [
+    { id: 'a', follower: { id: 'recipient-a' }, user: {} },
+    { id: 'b', follower: { user_id: 'recipient-b' } },
+    { id: 'c', follower: { id: 'recipient-c' }, group: { type: 'GROUP' } },
+  ],
   'overlapping subscription ID aliases': [
     { id: 'a', subscription_id: 'shared', follower: { user_id: 'recipient-a' } },
     { id: 'b', kind: 'subscription', user_id: null, user: { id: 'recipient-b' } },
