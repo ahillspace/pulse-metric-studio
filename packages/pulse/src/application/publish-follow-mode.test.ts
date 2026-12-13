@@ -359,16 +359,23 @@ for (const [step, status, outcome] of [
   });
 }
 
-for (const previouslyUnknown of [false, true]) {
-  test(`locally refused definition and group deletions ${previouslyUnknown ? 'preserve earlier uncertainty' : 'allow receipt clearing'}`, async () => {
-    let refused = false;
+for (const [source, previouslyUnknown] of [
+  ['local', false], ['local', true], ['provider', false], ['provider', true],
+] as const) {
+  test(`${source} 429s on definition and group deletions ${previouslyUnknown ? 'preserve earlier uncertainty' : 'allow receipt clearing'}`, async () => {
+    let status = previouslyUnknown ? 503 : 429;
     let deletes = 0;
-    const remove = async () => {
-      if (refused) throw throttleError(false);
+    const remove = async (rejection: TableauError) => {
+      if (status === 429 && source === 'local') throw throttleError(false);
       deletes++;
-      throw new TableauError('Deletion response lost', 503);
+      if (status === 503) throw new TableauError('Deletion response lost', 503);
+      if (status === 429) throw rejection;
     };
-    const run = await fixture('group', 'allowed', session, 1, { deleteDefinition: remove, deleteGroup: remove });
+    // Actual jobs wait through 429s. Cover both adapter error shapes if a rejection reaches the receipt.
+    const run = await fixture('group', 'allowed', session, 1, {
+      deleteDefinition: () => remove(throttleError(true)),
+      deleteGroup: () => remove(new TableauError('Group deletion rejected', 429)),
+    });
     try {
       const published = await run.publish();
       assert.equal(published.statusCode, 200, published.body);
@@ -379,10 +386,14 @@ for (const previouslyUnknown of [false, true]) {
         const group = await run.app.inject({ method: 'POST', url: `${url}/delete-group`, payload: { groupId: 'group' } });
         assert.equal(group.statusCode, 200, group.body);
       };
-      if (previouslyUnknown) await deleteBoth();
-      refused = true;
+      if (previouslyUnknown) {
+        await deleteBoth();
+        assert.equal(deletes, 2);
+      }
+      const beforeRejection = deletes;
+      status = 429;
       await deleteBoth();
-      assert.equal(deletes, previouslyUnknown ? 2 : 0);
+      assert.equal(deletes - beforeRejection, source === 'provider' ? 2 : 0);
       const { items, follow } = (await run.app.inject(url)).json();
       assert.equal(items[0].undoDiagnostic.status, 429);
       assert.match(follow.group.deletion.message, /HTTP 429/);
@@ -390,6 +401,14 @@ for (const previouslyUnknown of [false, true]) {
       assert.deepEqual([items[0].undoStatus, follow.group.deletion.status], [expected, expected]);
       const clear = await run.app.inject({ method: 'DELETE', url });
       assert.equal(clear.statusCode, previouslyUnknown ? 409 : 200, clear.body);
+      if (previouslyUnknown) {
+        status = 204;
+        await deleteBoth();
+        const resolved = (await run.app.inject(url)).json();
+        assert.equal(resolved.items[0].undoStatus, 'deleted');
+        assert.equal(resolved.follow.group.deletion.status, 'deleted');
+        assert.equal((await run.app.inject({ method: 'DELETE', url })).statusCode, 200);
+      }
     } finally { await run.app.close(); }
   });
 }

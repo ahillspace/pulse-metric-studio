@@ -147,10 +147,11 @@ function deletionStatusAfterError(
   error: unknown,
   previous: PulsePublishItemReceipt["undoStatus"] | undefined,
 ): "deleted" | "failed" | "unknown" {
-  if (unsent(error)) return previous === "unknown" ? "unknown" : "failed";
-  if (error instanceof TableauError && error.status === 404) return "deleted";
+  const locallyRefused = unsent(error);
+  if (!locallyRefused && error instanceof TableauError && error.status === 404) return "deleted";
   // Rejecting this request provides no evidence about an earlier lost response.
-  return previous !== "unknown" && definitiveRejection(error) ? "failed" : "unknown";
+  if (previous === "unknown") return "unknown";
+  return locallyRefused || definitiveRejection(error) ? "failed" : "unknown";
 }
 
 export function digestGroupName(
