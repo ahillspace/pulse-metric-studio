@@ -203,6 +203,74 @@ test('later polls advance past unflagged details to a confirmed default', async 
   assert.deepEqual(details, ['0', '1', '2', '3', '4', '5']);
 });
 
+test('a repeated detail 404 allows a later candidate only when explicitly confirmed', async () => {
+  const reads: string[] = [];
+  let polls = 0;
+  globalThis.fetch = async input => {
+    const id = new URL(String(input)).pathname.split('/').at(-1)!;
+    reads.push(id);
+    if (id === 'metrics') {
+      polls++;
+      return Response.json({ metrics: [{ id: 'A' }, { id: 'B' }] });
+    }
+    if (id === 'A') return Response.json({ error: 'Not visible yet' }, { status: 404 });
+    return Response.json({ metric: { id, specification: monthToDate, is_default: polls === 2 ? true : undefined } });
+  };
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 2), 'B');
+  assert.deepEqual(reads, ['metrics', 'A', 'B', 'metrics', 'A', 'B']);
+});
+
+test('detail 404s count against the read cap and the next poll advances to the sixth candidate', async () => {
+  const metrics = Array.from({ length: 6 }, (_, index) => ({ id: String(index) }));
+  const reads: string[] = [];
+  globalThis.fetch = async input => {
+    const id = new URL(String(input)).pathname.split('/').at(-1)!;
+    reads.push(id);
+    if (id === 'metrics') return Response.json({ metrics });
+    if (id === '5') return Response.json({ metric: { id, is_default: true, specification: monthToDate } });
+    return Response.json({ error: { summary: `Missing metric ${id}` } }, { status: 404 });
+  };
+  await assert.rejects(resolveDefaultMetricId(session, 'definition', 1),
+    (error: unknown) => error instanceof TableauError && error.status === 404 && error.providerInfo?.summary === 'Missing metric 4');
+  reads.length = 0;
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 2), '5');
+  assert.deepEqual(reads, ['metrics', '0', '1', '2', '3', '4', 'metrics', '5']);
+});
+
+test('a missing detail is retried and its final diagnostic survives exhaustion', async () => {
+  let details = 0;
+  globalThis.fetch = async input => String(input).endsWith('/metrics/A')
+    ? Response.json({ error: { code: `40400${++details}`, summary: `Missing on attempt ${details}` } }, { status: 404 })
+    : Response.json({ metrics: [{ id: 'A' }] });
+  await assert.rejects(resolveDefaultMetricId(session, 'definition', 2),
+    (error: unknown) => error instanceof TableauError && error.status === 404
+      && error.providerCode === '404002' && error.providerInfo?.summary === 'Missing on attempt 2');
+});
+
+test('a healthy empty list clears an earlier detail 404', async () => {
+  let polls = 0;
+  globalThis.fetch = async input => String(input).endsWith('/metrics/A')
+    ? Response.json({ error: 'Not visible yet' }, { status: 404 })
+    : Response.json({ metrics: ++polls === 1 ? [{ id: 'A' }] : [] });
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 2), null);
+  assert.equal(polls, 2);
+});
+
+test('permission and service failures stop the detail scan', async () => {
+  for (const status of [403, 503]) {
+    const reads: string[] = [];
+    globalThis.fetch = async input => {
+      const id = new URL(String(input)).pathname.split('/').at(-1)!;
+      reads.push(id);
+      if (id === 'metrics') return Response.json({ metrics: [{ id: 'A' }, { id: 'B' }] });
+      return Response.json({ error: 'Unavailable' }, { status });
+    };
+    await assert.rejects(resolveDefaultMetricId(session, 'definition', 1),
+      (error: unknown) => error instanceof TableauError && error.status === status);
+    assert.deepEqual(reads, ['metrics', 'A']);
+  }
+});
+
 test('an unusually large unflagged inventory has a bounded number of detail reads per poll', async () => {
   const metrics = Array.from({ length: 100 }, (_, index) => ({ id: String(index), specification: monthToDate }));
   let details = 0;

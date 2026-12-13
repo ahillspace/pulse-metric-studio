@@ -287,6 +287,7 @@ async function findDefaultMetric(
   const explicit = defaults.length === 1;
   const candidates = explicit ? defaults : metrics.filter(metric => metric.is_default === undefined);
   let reads = 0;
+  let missingDetail: TableauError | undefined;
   for (const candidate of candidates) {
     const id = stringValue(candidate.id ?? candidate.metadata?.id);
     let timeframe = publicationTimeframe(candidate);
@@ -298,9 +299,20 @@ async function findDefaultMetric(
     if (!explicit && inspected.get(id) !== 'pending') continue;
     let detail: PulseExactMetric | undefined;
     if (!explicit || timeframe === 'incomplete') {
-      if (reads >= DEFAULT_METRIC_DETAILS_PER_POLL) return null;
+      if (reads >= DEFAULT_METRIC_DETAILS_PER_POLL) {
+        if (missingDetail) throw missingDetail;
+        return null;
+      }
       reads++;
-      detail = await getPulseMetric(session, id);
+      try {
+        detail = await getPulseMetric(session, id);
+      } catch (error) {
+        if (!(error instanceof TableauError && error.kind === 'http' && error.status === 404)) throw error;
+        // One listed metric can lag behind the others. Retry it after checking the rest.
+        missingDetail = error;
+        inspected.set(id, 'checked');
+        continue;
+      }
       assertPublicationMetric(detail, id, definitionId, siteId);
       timeframe = publicationTimeframe(candidate, detail);
       if (detail.is_default === false || timeframe === 'filtered') {
@@ -329,6 +341,7 @@ async function findDefaultMetric(
   }
   // Keep scan progress across the read limit, then refresh unresolved candidates.
   for (const [id, state] of inspected) if (state === 'checked') inspected.set(id, 'pending');
+  if (missingDetail) throw missingDetail;
   return null;
 }
 
