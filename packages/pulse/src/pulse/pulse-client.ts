@@ -601,10 +601,8 @@ export interface SubscriptionWriteResult {
 export class SubscriptionBatchInterrupted extends TableauError {
   readonly throttle?: import('@pulse-metric-studio/shared').TableauThrottleMetadata;
   readonly failed: { metricId: string; targetId: string };
-  /** The mutation job stopped before this batch was sent. */
-  /** The job stop that kept the rest of this batch from being sent. */
+  /** The job stopped during submission or while confirming a submitted write. */
   readonly stoppedBy: TableauMutationStoppedError | undefined;
-  get stopped(): boolean { return this.stoppedBy !== undefined; }
   constructor(
     cause: TableauError,
     public readonly completed: SubscriptionWriteResult[],

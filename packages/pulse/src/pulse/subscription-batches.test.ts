@@ -310,6 +310,44 @@ test('batch 409 confirms only recipients proven by subsequent identity evidence'
   assert.equal(posts, 1);
 });
 
+test('cancelling a batch 409 confirmation keeps submitted follows unknown and later metrics unsent', async () => {
+  const owner = { ...session, userId: 'cancel-follow-confirmation' };
+  setSession(owner, { connectionId: 'connection', patSecret: '' });
+  const posts: string[] = [];
+  globalThis.fetch = async (_input, init) => {
+    if (init?.method === 'GET') return posts.length ? limited(60) : Response.json({ subscriptions: [] });
+    const body = JSON.parse(String(init?.body));
+    posts.push(body.metric_id);
+    if (body.metric_id === 'metric') return Response.json({ error: 'conflict' }, { status: 409 });
+    return Response.json({ subscriptions: [{ follower: { user_id: 'recipient-a' } }] });
+  };
+  const app = Fastify();
+  registerPulseRoutes(app);
+  try {
+    const started = await app.inject({
+      method: 'POST', url: '/api/pulse/follow',
+      payload: { context: context(owner), operations: [
+        { ...operations[0], metricId: 'first' }, operations[0], operations[2], { ...operations[0], metricId: 'later' },
+      ] },
+    });
+    assert.equal(started.statusCode, 202, started.body);
+    const cancelled = await app.inject({ method: 'POST', url: `/api/pulse/jobs/${started.json().job.id}/cancel` });
+    assert.equal(cancelled.json().job.stopReason, 'cancelled');
+    const response = await finish(app, cancelled);
+    assert.equal(response.statusCode, 200, response.body);
+    const body = response.json();
+    assert.equal(body.stopped, true);
+    assert.deepEqual(body.results.map((item: { status: string; sent: boolean }) => [item.status, item.sent]), [
+      ['followed', true], ['unknown', true], ['unknown', true], ['not_attempted', false],
+    ]);
+    assert.equal(body.results[1].code, 'batch_stopped');
+    assert.match(body.results[1].error, /cancelled.*confirmed/i);
+    assert.doesNotMatch(body.results[1].error, /not sent/i);
+    assert.match(body.results[3].error, /not sent.*cancelled/i);
+    assert.deepEqual(posts, ['first', 'metric']);
+  } finally { await app.close(); }
+});
+
 for (const failure of ['network', 'timeout', 'auth'] as const) {
   test(`a ${failure} failure labels every sent recipient and leaves other metrics unattempted`, async () => {
     let posts = 0;

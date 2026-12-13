@@ -424,81 +424,57 @@ export async function followTargets(
           }
         } catch (error) {
           const message = pulseOperationErrorMessage(error, 'follow', [session.token]);
-          if (error instanceof TableauMutationStoppedError || (error instanceof SubscriptionBatchInterrupted && error.stopped)) {
-            // The job stopped while this batch waited to be sent; completed writes stay recorded.
-            terminated = true; stopError = error instanceof SubscriptionBatchInterrupted ? error.stoppedBy! : error;
-            for (const item of error instanceof SubscriptionBatchInterrupted ? error.completed : []) {
-              const operation = batch.find(candidate => candidate.metricId === item.metricId && candidate.target.id === item.targetId && (!item.targetType || candidate.target.kind === item.targetType));
-              if (operation) results.set(followOperationKey(operation), followWriteResult(operation, item));
-            }
-            break;
-          }
-          if (error instanceof TableauError && error.status === 429) {
-            terminated = true; throttleError = error;
-            const completed = error instanceof SubscriptionBatchInterrupted ? error.completed : [];
-            for (const item of completed) {
-              const operation = batch.find(candidate => candidate.metricId === item.metricId && candidate.target.id === item.targetId && (!item.targetType || candidate.target.kind === item.targetType));
-              if (operation) results.set(followOperationKey(operation), followWriteResult(operation, item));
-            }
-            for (const operation of batch) {
-              if (results.has(followOperationKey(operation))) continue;
-              const submitted = !(error instanceof SubscriptionBatchInterrupted) || error.failedTargets.some(item => item.metricId === operation.metricId && item.targetId === operation.target.id && item.targetType === operation.target.kind);
-              const confirmation = error instanceof SubscriptionBatchInterrupted && error.phase === 'confirmation';
-              const result = throttleFollowResult(session, operation, error, submitted && (confirmation || error.sent !== false));
-              if (submitted && confirmation) result.status = 'unknown';
-              results.set(followOperationKey(operation), result);
-            }
-            break;
-          }
-
-          if (
-            error instanceof SubscriptionBatchInterrupted ||
-            (error instanceof TableauError && error.kind === "auth")
-          ) {
+          const interruption = error instanceof SubscriptionBatchInterrupted ? error : undefined;
+          const stoppedBy = error instanceof TableauMutationStoppedError ? error : interruption?.stoppedBy;
+          const throttle = error instanceof TableauError && error.status === 429 ? error : undefined;
+          const authentication = error instanceof TableauError && error.kind === "auth";
+          if (interruption || stoppedBy || throttle || authentication) {
             terminated = true;
-            const completed =
-              error instanceof SubscriptionBatchInterrupted
-                ? error.completed
-                : [];
-            for (const item of completed) {
+            stopError = stoppedBy;
+            throttleError = throttle;
+            for (const item of interruption?.completed ?? []) {
               const operation = batch.find(
                 (candidate) =>
                   candidate.metricId === item.metricId &&
                   candidate.target.id === item.targetId &&
                   (!item.targetType || candidate.target.kind === item.targetType),
               );
-              if (operation)
-                results.set(
-                  followOperationKey(operation),
-                  operationResult(
-                    operation,
-                    item.ok
-                      ? item.alreadyExists
-                        ? "already_followed"
-                        : "followed"
-                      : item.unknown ? "unknown" : "failed",
-                    item.ok,
-                    item.error,
-                  ),
-                );
+              if (operation) results.set(followOperationKey(operation), followWriteResult(operation, item));
             }
+
+            const confirmation = interruption?.phase === 'confirmation';
+            const affectedTargets = new Set(interruption?.failedTargets.map(item =>
+              followOperationKeyParts(item.metricId, item.targetType, item.targetId),
+            ));
             for (const operation of batch) {
-              if (results.has(followOperationKey(operation))) continue;
-              const submitted =
-                error instanceof SubscriptionBatchInterrupted &&
-                (error.failedTargets.length
-                  ? error.failedTargets.some((item) => item.metricId === operation.metricId && item.targetId === operation.target.id && item.targetType === operation.target.kind)
-                  : error.failed.metricId === operation.metricId && error.failed.targetId === operation.target.id);
-              const authentication = error.kind === "auth";
-              const writeRejected = authentication && (!(error instanceof SubscriptionBatchInterrupted) || error.phase === 'submission');
-              results.set(followOperationKey(operation), {
+              const key = followOperationKey(operation);
+              if (results.has(key)) continue;
+              const affected = affectedTargets.has(key);
+              if (stoppedBy) {
+                // A stopped confirmation read says nothing about the preceding write.
+                if (confirmation && affected) {
+                  const reason = stoppedBy.reason === 'time_limit' ? 'reached its time limit' : 'was cancelled';
+                  results.set(key, {
+                    ...operationResult(operation, "unknown", false, `The batch ${reason} before this follow could be confirmed. Check follow state before retrying.`),
+                    code: "batch_stopped",
+                  });
+                }
+                continue;
+              }
+              if (throttle) {
+                const sent = (!interruption || affected) && (confirmation || throttle.sent !== false);
+                const result = throttleFollowResult(session, operation, throttle, sent);
+                if (sent && confirmation) result.status = 'unknown';
+                results.set(key, result);
+                continue;
+              }
+              const submitted = affected || (interruption && !affectedTargets.size &&
+                interruption.failed.metricId === operation.metricId && interruption.failed.targetId === operation.target.id);
+              const writeRejected = authentication && !confirmation;
+              results.set(key, {
                 ...operationResult(
                   operation,
-                  submitted
-                    ? writeRejected
-                      ? "failed"
-                      : "unknown"
-                    : "not_attempted",
+                  submitted ? (writeRejected ? "failed" : "unknown") : "not_attempted",
                   false,
                   message,
                 ),
