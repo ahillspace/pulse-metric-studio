@@ -1219,24 +1219,27 @@ test("a pending older refresh cannot lose a confirmed create or replace its snap
   assert.ok(store.getState().inventory?.definitions[0].metrics.some(metric => metric.metricId === "new"));
 });
 
-for (const kind of ["create", "delete"] as const) test(`navigation preserves a confirmed ${kind} while a refresh is loading follower counts`, async () => {
+for (const phase of ["inventory", "follower counts"] as const)
+for (const kind of ["create", "delete"] as const) test(`navigation preserves a confirmed ${kind} while a refresh is loading ${phase}`, async () => {
+  const delivery = deferred<PulseInventoryResponse>();
   const counts = deferred<ReturnType<typeof completeCounts>>();
   const requested = deferred<void>();
   const source = { ...inventory(), revision: 1, lifetimeId: "owner", viewId: "owned-view" };
   const variant = { ...source.definitions[0].metrics[0], metricId: "variant" };
   if (kind === "delete") source.definitions[0].metrics.push(variant);
-  const confirmed = { ...structuredClone(source), revision: 2, snapshotId: "patched-2" };
+  const replacement = { ...source, revision: 2, snapshotId: "refreshed-2" };
+  const confirmed = { ...structuredClone(source), revision: 3, snapshotId: "patched-3" };
   if (kind === "create") confirmed.definitions[0].metrics.push(variant);
   else confirmed.definitions[0].metrics.pop();
-  const patch = { ...inventoryPatch(2, kind === "create" ? [{ definitionId: "definition-metric", metric: variant }] : [],
+  const patch = { ...inventoryPatch(3, kind === "create" ? [{ definitionId: "definition-metric", metric: variant }] : [],
     kind === "delete" ? ["variant"] : []), lifetimeId: source.lifetimeId, inventory: confirmed };
   let reads = 0;
   const countReads: string[][] = [];
   const store = fixture({
-    inventory: async () => { reads++; return source; },
+    inventory: async () => ++reads === 1 ? source : delivery.promise,
     followState: async ids => {
       countReads.push(ids);
-      if (countReads.length === 1) return completeCounts(ids, false);
+      if (countReads.length === 1 || phase === "inventory") return completeCounts(ids, false);
       requested.resolve();
       return counts.promise;
     },
@@ -1249,7 +1252,10 @@ for (const kind of ["create", "delete"] as const) test(`navigation preserves a c
   const a = draft("a").context;
   await store.getState().activateContext(a, "A", session);
   const refresh = store.getState().refresh();
-  await requested.promise;
+  if (phase === "follower counts") {
+    delivery.resolve(replacement);
+    await requested.promise;
+  }
   if (kind === "create") await store.getState().fork({ version: 1, sourceMetricIds: ["metric"], clauses: [] }, new Map());
   else {
     await store.getState().previewDelete(["variant"], []);
@@ -1257,15 +1263,19 @@ for (const kind of ["create", "delete"] as const) test(`navigation preserves a c
   }
   assert.equal(store.getState().inventory?.snapshotId, confirmed.snapshotId);
   store.getState().setContext(draft("b").context, "B", session);
-  counts.resolve(completeCounts(countReads[1], false));
+  if (phase === "inventory") delivery.resolve(replacement);
+  else counts.resolve(completeCounts(countReads[1], false));
   await refresh;
   assert.equal(store.getState().inventory, null);
   await store.getState().activateContext(a, "A", session);
   assert.equal(reads, 2, "returning uses the retained refresh");
   assert.equal(countReads.length, 2);
   assert.deepEqual(store.getState().inventory, confirmed);
+  const enriched = phase === "inventory" ? confirmed : replacement;
+  assert.deepEqual(countReads[1], enriched.definitions[0].metrics.map(row => row.metricId));
   assert.equal(store.getState().followState?.followerCountsByMetricId.metric, 7);
-  if (kind === "create") assert.equal(store.getState().followState?.availabilityByMetricId?.variant?.followerCountStatus, "not_requested");
+  if (kind === "create") assert.equal(store.getState().followState?.availabilityByMetricId?.variant?.followerCountStatus,
+    phase === "inventory" ? "available" : "not_requested");
 });
 
 test("partial deletion patches only confirmed removals and an older refresh cannot resurrect them", async () => {
@@ -1358,22 +1368,32 @@ for (const kind of ["follow", "unfollow"] as const) for (const sent of [true, fa
 });
 
 
-test("a new backend owner lifetime replaces retired local receipts without journal replay", async () => {
+for (const timing of ["before", "during"] as const) test(`a new backend lifetime replaces a receipt confirmed ${timing} refresh`, async () => {
+  const replacement = deferred<PulseInventoryResponse>();
   const base = { ...inventory(), lifetimeId: "retired", revision: 1 };
   const created = { ...structuredClone(base), snapshotId: "patched-2", viewId: "owned-view", revision: 2 };
   created.definitions[0].metrics.push({ ...created.definitions[0].metrics[0], metricId: "retired-local" });
   let reads = 0;
   const store = fixture({
-    inventory: async () => ++reads === 1 ? base : { ...inventory(), lifetimeId: "replacement", revision: 1 },
+    inventory: async () => ++reads === 1 ? base : replacement.promise,
     fork: async () => ({ attempted: 1, created: 1, existing: 0, failed: 0, pendingVisibility: 0, results: [],
       inventoryPatch: { ...inventoryPatch(2, [{ definitionId: "definition-metric", metric: created.definitions[0].metrics[1] }]), lifetimeId: "retired", inventory: created } }),
   });
   store.getState().setContext(draft().context, "A", session);
   await store.getState().load();
+  const refreshing = timing === "during" ? store.getState().refresh() : null;
   await store.getState().fork({ version: 1, sourceMetricIds: ["metric"], clauses: [] }, new Map());
-  await store.getState().refresh();
+  assert.deepEqual(store.getState().inventory, created);
+  if (refreshing) store.getState().setContext(draft("b").context, "B", session);
+  const load = refreshing ? store.getState().activateContext(draft().context, "A", session) : store.getState().refresh();
+  assert.equal(store.getState().loading, true, "even a joined read still waits for inventory");
+  assert.equal(store.getState().followLoading, false);
+  if (refreshing) assert.equal(store.getState().inventory, null);
+  replacement.resolve({ ...inventory(), lifetimeId: "replacement", revision: 1 });
+  await Promise.all([refreshing, load]);
+  assert.equal(reads, 2);
   assert.deepEqual(store.getState().inventory?.definitions[0].metrics.map(row => row.metricId), ["metric"]);
-  assert.equal((store.getState().inventory as any)?.lifetimeId, "replacement");
+  assert.equal(store.getState().inventory?.lifetimeId, "replacement");
   assert.equal(store.getState().inventory?.revision, 1);
 });
 

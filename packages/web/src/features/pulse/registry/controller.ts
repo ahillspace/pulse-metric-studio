@@ -141,7 +141,14 @@ export function createRegistryController(
   let followReadOrder = 0;
   type DetailScope = { overlappingSummaries: Map<string, AudienceRead>; versions: Map<string, number>; countVersions: Map<string, number>; evidence: Map<string, MetricEvidence>; pending: Map<string, Promise<MetricEvidence | null>> };
   type InventoryIdentity = { detailScope: DetailScope };
-  type InventoryRead = { identity: InventoryIdentity; promise: Promise<CachedInventory>; inventory?: PulseInventoryResponse; detailScope: DetailScope; countVersions: Map<string, number> };
+  type InventoryRead = {
+    identity: InventoryIdentity;
+    promise: Promise<CachedInventory>;
+    inventory: PulseInventoryResponse | null;
+    received: boolean;
+    detailScope: DetailScope;
+    countVersions: Map<string, number>;
+  };
   type CachedInventory = { inventory: PulseInventoryResponse; followState: FollowState | null; loadedAt: number; operation: InventoryIdentity };
   const cache = new Map<string, CachedInventory>();
   const pending = new Map<string, InventoryRead>();
@@ -262,12 +269,6 @@ export function createRegistryController(
         const inventory = applyInventoryPatch(get().inventory!, patch);
         if (inventory !== get().inventory) set({ inventory, followState: addMissingEvidence(get().followState, ids) });
       }
-    };
-    const rebaseInventory = (scopeKey: string, inventory: PulseInventoryResponse) => {
-      const retained = scopeKey === activeKey() ? get().inventory : cache.get(scopeKey)?.inventory;
-      // A read establishes the owner lifetime. Revisions are comparable only inside it.
-      return retained && retained.lifetimeId === inventory.lifetimeId &&
-        (retained.revision ?? 0) > (inventory.revision ?? 0) ? retained : inventory;
     };
     const pruneDetailScopes = () => {
       for (const [scopeKey, reads] of detailScopes) {
@@ -550,13 +551,22 @@ export function createRegistryController(
           }
           detailScopes.delete(scope.key);
           const detailScope = detailScopeFor(scope.key);
-          operation = { identity: { detailScope }, promise: undefined!, detailScope, countVersions: new Map() };
+          // Keep a patchable snapshot across navigation without marking the read as received.
+          operation = {
+            identity: { detailScope }, promise: undefined!, detailScope, countVersions: new Map(),
+            inventory: get().inventory, received: false,
+          };
           const read = operation;
           read.promise = (async (): Promise<CachedInventory> => {
-            const inventory = rebaseInventory(scope.key, await get().trackProviderOperation(() => transport.inventory(scope.context!, scope.owner, options), scope.owner));
+            const response = await get().trackProviderOperation(() => transport.inventory(scope.context!, scope.owner, options), scope.owner);
+            // The response establishes the lifetime. Only revisions inside it are comparable.
+            const candidate = read.inventory;
+            const inventory = candidate && candidate.lifetimeId === response.lifetimeId &&
+              (candidate.revision ?? 0) > (response.revision ?? 0) ? candidate : response;
+            read.inventory = inventory;
+            read.received = true;
             const result = (followState: FollowState | null): CachedInventory => {
-              // After navigation the pending read can be the only copy of a confirmed patch.
-              const rebased = rebaseInventory(scope.key, read.inventory ?? inventory);
+              const rebased = read.inventory ?? inventory;
               const knownIds = new Set(idsFor(inventory));
               const addedIds = idsFor(rebased).filter(id => !knownIds.has(id));
               if (addedIds.length) {
@@ -567,7 +577,6 @@ export function createRegistryController(
               return { inventory: rebased, followState, loadedAt: Date.now(), operation: read.identity };
             };
             if (sessionOwnerKey(scope.owner) !== sessionOwnerKey(get().owner)) return result(null);
-            read.inventory = inventory;
             if (current(scope) && pending.get(scope.key) === read)
               set({ inventory, loading: false, followLoading: true });
             const ids = inventory.definitions.flatMap((definition) => definition.metrics.map((metric) => metric.metricId));
@@ -615,8 +624,8 @@ export function createRegistryController(
           }).catch(() => {});
         }
         const read = operation;
-        set({ loading: !read.inventory, followLoading: Boolean(read.inventory), error: null,
-          ...(read.inventory ? { inventory: read.inventory } : {}) });
+        set({ loading: !read.received, followLoading: read.received, error: null,
+          ...(read.received ? { inventory: read.inventory } : {}) });
         try {
           await read.promise;
           const latest = cache.get(scope.key);
