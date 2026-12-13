@@ -98,7 +98,7 @@ interface RegistryState {
     metrics: Array<{ id: string; label: string }>,
     targets: FollowTargetChoice[],
     dialogId?: string,
-  ) => Promise<PulseFollowOperation[]>;
+  ) => Promise<void>;
   loadTargets: (refresh?: boolean) => ReturnType<RegistryApi["followTargets"]>;
   invalidateTargets: (owner?: SessionOwner | null) => void;
   ensureFollowState: (metricIds: string[]) => Promise<void>;
@@ -946,7 +946,7 @@ export function createRegistryController(
             throw new Error("This subscription receipt is no longer current. Review the latest results.");
           operations = previous.unsent;
         }
-        if (!scope.context || get().busy || !get().mutationAvailable || get().cooldown) return operations;
+        if (!scope.context || get().busy || !get().mutationAvailable || get().cooldown) return;
         // Navigation resets busy. Consume this receipt before dispatch so returning
         // to the datasource cannot offer its unsent pairs a second time.
         if (previous) {
@@ -1065,7 +1065,6 @@ export function createRegistryController(
           }
         }
         endJob(scope, job);
-        return reconciled.retryOperations;
       },
       invalidateTargets(owner = get().owner) {
         const ownerKey = sessionOwnerKey(owner);

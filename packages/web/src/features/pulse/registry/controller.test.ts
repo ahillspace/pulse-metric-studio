@@ -481,14 +481,8 @@ test("unknown follow outcomes are excluded from automatic retry and later pairs 
     }),
   });
   store.getState().setContext(draft().context);
-  const retry = await store.getState().follow("follow", operations, [], []);
-  assert.equal(retry.length, 199);
-  assert.equal(
-    retry.some((operation) =>
-      ["metric-0", "metric-1"].includes(operation.metricId),
-    ),
-    false,
-  );
+  await store.getState().follow("follow", operations, [], []);
+  assert.deepEqual(store.getState().results!.unsent, operations.slice(2));
   assert.equal(store.getState().results!.items.at(-1)?.status, "not_attempted");
 });
 
@@ -731,7 +725,7 @@ test("changed deletion plans clear approval without claiming success", async () 
   assert.match(store.getState().deleteError ?? "", /plan changed/);
 });
 
-test("subscription retries contain only the exact unconfirmed pairs", async () => {
+test("only explicitly unsent subscription failures can be retried", async () => {
   const store = fixture({
     follow: async () => ({
       results: [
@@ -742,23 +736,18 @@ test("subscription retries contain only the exact unconfirmed pairs", async () =
           status: "followed",
           ok: true,
         },
-        {
-          metricId: "m2",
-          targetId: "u",
-          targetKind: "USER",
-          status: "failed",
-          ok: false,
-          error: "Forbidden",
-        },
+        { metricId: "m2", targetId: "u", targetKind: "USER", status: "failed", ok: false, error: "Forbidden" },
+        { metricId: "m3", targetId: "u", targetKind: "USER", status: "failed", ok: false, sent: false },
+        { metricId: "m4", targetId: "u", targetKind: "USER", status: "failed", ok: false, sent: true },
       ],
     }),
   });
   store.getState().setContext(draft().context);
-  const operations = ["m1", "m2"].map((metricId) => ({
+  const operations = ["m1", "m2", "m3", "m4", "missing"].map((metricId) => ({
     metricId,
     target: { id: "u", kind: "USER" as const },
   }));
-  const retry = await store.getState().follow(
+  await store.getState().follow(
     "follow",
     operations,
     [
@@ -767,8 +756,8 @@ test("subscription retries contain only the exact unconfirmed pairs", async () =
     ],
     [{ id: "u", kind: "USER", label: "Person" }],
   );
-  assert.deepEqual(retry, [operations[1]]);
-  assert.equal(store.getState().results?.items.length, 2);
+  assert.deepEqual(store.getState().results?.unsent, [operations[2]]);
+  assert.deepEqual(store.getState().results?.items.map(item => item.status), ["created", "failed", "failed", "failed", "unknown"]);
 });
 
 test("a stale follow-state response cannot replace a newly selected datasource", async () => {

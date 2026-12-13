@@ -154,22 +154,18 @@ export function reconcileFollowTargetResults(
   missingDetail = "The server returned no result for this metric and target.",
 ): {
   items: RegistryActionItem[];
-  retryOperations: FollowTargetOperation[];
   unsent: FollowTargetOperation[];
 } {
   const returned = new Map(
     results.map((result) => [followTargetResultKey(result), result]),
   );
-  const retryOperations: FollowTargetOperation[] = [];
   const unsent: FollowTargetOperation[] = [];
   const items = operations.map((operation) => {
     const result = returned.get(followTargetOperationKey(operation));
     const status = registryStatus(kind, result);
-    if ((status === "failed" || status === "not_attempted") && result?.sent !== true) {
-      retryOperations.push(operation);
-      // Only explicit evidence of non-dispatch permits a one-click retry.
-      if (status === "not_attempted" || result?.sent === false) unsent.push(operation);
-    }
+    // A failure alone doesn't establish that Tableau never received the write.
+    if ((status === "not_attempted" && result?.sent !== true) || (status === "failed" && result?.sent === false))
+      unsent.push(operation);
     return {
       key: `${kind}:${followTargetOperationKey(operation)}`,
       metricId: operation.metricId,
@@ -189,7 +185,7 @@ export function reconcileFollowTargetResults(
           : {}),
     } satisfies RegistryActionItem;
   });
-  return { items, retryOperations, unsent };
+  return { items, unsent };
 }
 
 export function mergeFollowTargetResults(
@@ -256,9 +252,10 @@ function registryStatus(
   kind: "follow" | "unfollow",
   result: FollowTargetOperationResult | undefined,
 ): RegistryActionItem["status"] {
-  if (result?.status === "not_attempted" || result?.status === "unknown")
+  if (!result) return "unknown";
+  if (result.status === "not_attempted" || result.status === "unknown")
     return result.status;
-  if (!result || !result.ok || result.status === "failed") return "failed";
+  if (!result.ok || result.status === "failed") return "failed";
   if (kind === "follow") {
     if (result.status === "followed") return "created";
     if (result.status === "already_followed") return "existing";

@@ -363,7 +363,7 @@ test('follow labels use plain row wording and move diagnostics to the title', ()
   }
 });
 
-test('follow target contracts preserve exact pairs and isolate failed operations for retry', () => {
+test('follow target contracts retry only explicitly unsent pairs', () => {
   const operations = buildFollowTargetOperations(
     [{ id: 'metric-exact-1' }, { id: 'metric-exact-2' }],
     [
@@ -397,6 +397,7 @@ test('follow target contracts preserve exact pairs and isolate failed operations
       targetKind: 'GROUP',
       status: 'failed',
       ok: false,
+      sent: false,
       error: 'pair failed',
     },
   ], {
@@ -406,8 +407,8 @@ test('follow target contracts preserve exact pairs and isolate failed operations
       [targetLabelKey('USER', 'target-same-id'), 'Sales user'],
     ]),
   });
-  assert.deepEqual(reconciled.items.map((item) => item.status), ['existing', 'created', 'failed', 'failed']);
-  assert.deepEqual(reconciled.retryOperations, [operations[2], operations[3]]);
+  assert.deepEqual(reconciled.items.map((item) => item.status), ['existing', 'created', 'failed', 'unknown']);
+  assert.deepEqual(reconciled.unsent, [operations[2]]);
   assert.equal(reconciled.items[2]?.targetLabel, 'Sales group');
   assert.equal(reconciled.items[3]?.targetLabel, 'Sales user');
 });
