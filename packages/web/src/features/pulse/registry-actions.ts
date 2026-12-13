@@ -230,13 +230,12 @@ export interface RegistryTargetSummary {
  * so the results modal can say "Group Sales now follows 13 of 13 metrics"
  * per target rather than listing every metric. Preserves first-seen order.
  */
-export function summarizeRegistryTargets(
-  items: RegistryActionItem[],
-): RegistryTargetSummary[] {
+export function summarizeRegistryTargets(items: RegistryActionItem[]) {
   const byTarget = new Map<string, RegistryTargetSummary>();
+  const keyFor = (item: RegistryActionItem) => `${item.targetKind}\u0000${item.targetId}`;
   for (const item of items) {
     const targetLabel = item.targetLabel ?? "";
-    const targetKey = `${item.targetKind}\u0000${item.targetId}`;
+    const targetKey = keyFor(item);
     let summary = byTarget.get(targetKey);
     if (!summary) {
       summary = {
@@ -272,14 +271,15 @@ export function summarizeRegistryTargets(
     const key = `${summary.targetKind}\u0000${summary.targetLabel}`;
     kinds.set(key, (kinds.get(key) ?? 0) + 1);
   }
-  return summaries.map((summary) => {
-    if ((names.get(summary.targetLabel) ?? 0) < 2) return summary;
+  for (const summary of summaries) {
+    if ((names.get(summary.targetLabel) ?? 0) < 2) continue;
     const repeatedKind = (kinds.get(`${summary.targetKind}\u0000${summary.targetLabel}`) ?? 0) > 1;
-    return {
-      ...summary,
-      targetLabel: `${summary.targetKind === "GROUP" ? "Group" : "User"} ${summary.targetLabel}${repeatedKind ? ` (${summary.targetId})` : ""}`,
-    };
-  });
+    summary.targetLabel = `${summary.targetKind === "GROUP" ? "Group" : "User"} ${summary.targetLabel}${repeatedKind ? ` (${summary.targetId})` : ""}`;
+  }
+  return {
+    summaries,
+    labelFor: (item: RegistryActionItem) => byTarget.get(keyFor(item))?.targetLabel ?? item.targetLabel,
+  };
 }
 
 /**

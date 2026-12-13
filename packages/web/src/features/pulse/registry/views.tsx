@@ -273,6 +273,10 @@ function CopyIdButton({ metricId }: { metricId: string }) {
   );
 }
 
+function subscriptionTargets(results: RegistryActionResults) {
+  return results.kind === "follow" || results.kind === "unfollow" ? summarizeRegistryTargets(results.items) : null;
+}
+
 /**
  * Concise, non-alarming headline lines for a results batch. Follow/unfollow are
  * summarized per target ("Group Sales now follows 13 of 13 metrics"); fork and
@@ -281,9 +285,10 @@ function CopyIdButton({ metricId }: { metricId: string }) {
  */
 export function registryResultHeadlines(
   results: RegistryActionResults,
+  targets = subscriptionTargets(results),
 ): string[] {
-  if (results.kind === "follow" || results.kind === "unfollow") {
-    return summarizeRegistryTargets(results.items).map((summary) =>
+  if (targets) {
+    return targets.summaries.map((summary) =>
       registryTargetHeadline(results.kind as "follow" | "unfollow", summary),
     );
   }
@@ -329,7 +334,8 @@ export function RegistryResultsModal({
   onDismiss: () => void;
 }) {
   const outcome = registryActionOutcome(results.items);
-  const headlines = registryResultHeadlines(results);
+  const targets = subscriptionTargets(results);
+  const headlines = registryResultHeadlines(results, targets);
   const failures = registryFailureMessages(results);
   const sourceLabels = results.kind === "fork"
     ? new Map(results.items.map(item => [item.metricId, item.metricLabel]))
@@ -371,7 +377,7 @@ export function RegistryResultsModal({
               className={item.status === "failed" ? "err" : ""}
             >
               <strong>{results.kind === "fork" ? "Source: " : ""}{item.metricLabel}</strong>
-              {item.targetLabel ? ` - ${item.targetLabel}` : ""}:{" "}
+              {item.targetLabel ? ` - ${targets?.labelFor(item) ?? item.targetLabel}` : ""}:{" "}
               {registryActionLabel(results.kind, item, item.sharedWithSourceMetricId ? sourceLabels?.get(item.sharedWithSourceMetricId) : undefined)}
               {item.detail ? ` - ${item.detail}` : ""}
             </li>

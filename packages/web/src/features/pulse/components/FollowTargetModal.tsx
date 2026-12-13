@@ -3,13 +3,14 @@ import { registryScopeKey, useRegistry } from "../registry/controller";
 import {
   buildFollowTargetOperations,
   existingFollowTargets,
+  followTargetItemKey,
   followTargetMatchesQuery,
   handleFollowTargetSelectionKey,
   mergeFollowTargetChoices,
   resolveCurrentUserFollowTarget,
   type FollowTargetChoice,
 } from "../follow-target-actions";
-import { registryActionLabel, registryActionOutcome } from "../registry-actions";
+import { registryActionLabel, registryActionOutcome, summarizeRegistryTargets } from "../registry-actions";
 import { CooldownBanner, type RegistryCooldown } from "../registry/CooldownBanner";
 import { JobProgress } from "../jobs/JobProgress";
 import { BusyLabel, Modal } from "./ui";
@@ -235,12 +236,15 @@ export function FollowTargetModal({
   );
   const earlier = results && results.dialogId !== dialogId && (results.kind === "follow" || results.kind === "unfollow")
     ? results : null;
-  const resultList = results && (earlier || retry) && (
+  const recipients = results && (earlier || retry) && summarizeRegistryTargets(results.items);
+  const retryKeys = retry && new Set(retry.receipt.unsent?.map(operation => followTargetItemKey(retry.kind, operation)));
+  const resultList = results && recipients && (
     <ul className="result-list" aria-label={earlier ? "Earlier subscription results" : "Subscription results"}>
       {results.items.map(item => (
         <li key={item.key}>
-          <strong>{item.metricLabel}</strong> - {item.targetLabel}:{" "}
+          <strong>{item.metricLabel}</strong> - {recipients.labelFor(item)}:{" "}
           {registryActionLabel(results.kind, item)}
+          {retryKeys?.has(item.key) && " - Included in retry"}
           {item.detail ? ` - ${item.detail}` : ""}
         </li>
       ))}
@@ -259,7 +263,9 @@ export function FollowTargetModal({
       </>}
     >
       {progress}
-      <p className="warning-banner" role="status">Retry sends only the subscriptions that were not sent.</p>
+      {!retry.receipt.retrying && (
+        <p className="warning-banner" role="status">Retry sends only the unsent subscriptions marked "Included in retry".</p>
+      )}
       {resultList}
       {failure}
     </Modal>

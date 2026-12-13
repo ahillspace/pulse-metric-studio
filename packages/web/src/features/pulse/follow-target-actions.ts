@@ -167,7 +167,7 @@ export function reconcileFollowTargetResults(
     if ((status === "not_attempted" && result?.sent !== true) || (status === "failed" && result?.sent === false))
       unsent.push(operation);
     return {
-      key: `${kind}:${followTargetOperationKey(operation)}`,
+      key: followTargetItemKey(kind, operation),
       metricId: operation.metricId,
       metricLabel:
         labels.metricLabels.get(operation.metricId) ?? operation.metricId,
@@ -216,6 +216,10 @@ export function handleFollowTargetSelectionKey<T>(
   event.preventDefault();
   selectTarget(activeTarget);
   return true;
+}
+
+export function followTargetItemKey(kind: "follow" | "unfollow", operation: FollowTargetOperation): string {
+  return `${kind}:${followTargetOperationKey(operation)}`;
 }
 
 export function followTargetOperationKey(

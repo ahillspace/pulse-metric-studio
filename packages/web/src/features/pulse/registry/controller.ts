@@ -21,6 +21,7 @@ import { mergeFollowStates, replaceFollowDetails, replaceFollowMetrics, selectFo
 import { applyInventoryPatch } from "./inventory-patch";
 import type { FollowState } from "./view-types";
 import {
+  followTargetItemKey,
   followTargetOperationKey,
   followTargetResultKey,
   mergeFollowTargetResults,
@@ -950,7 +951,7 @@ export function createRegistryController(
         // Navigation resets busy. Consume this receipt before dispatch so returning
         // to the datasource cannot offer its unsent pairs a second time.
         if (previous) {
-          const keys = new Set(operations.map(operation => `${kind}:${followTargetOperationKey(operation)}`));
+          const keys = new Set(operations.map(operation => followTargetItemKey(kind, operation)));
           const retrying: RegistryReceipt = {
             ...previous, unsent: undefined, retrying: operations.length,
             summary: "Retrying unsent subscriptions.",

@@ -158,7 +158,7 @@ test('follow results summarize per target and treat already-followed as success'
     { key: '2', metricId: 'm2', metricLabel: 'M2', targetId: 'sales', targetKind: 'GROUP', targetLabel: 'Group Sales', status: 'existing' },
     { key: '3', metricId: 'm3', metricLabel: 'M3', targetId: 'sales', targetKind: 'GROUP', targetLabel: 'Group Sales', status: 'created' },
   ];
-  const [summary] = summarizeRegistryTargets(items);
+  const [summary] = summarizeRegistryTargets(items).summaries;
   assert.deepEqual(summary, { targetId: 'sales', targetKind: 'GROUP', targetLabel: 'Group Sales', total: 3, created: 2, existing: 1, removed: 0, notFollowed: 0, failed: 0 });
   assert.equal(registryTargetHeadline('follow', summary), 'Group Sales now follows 3 of 3 metrics (1 already followed)');
   assert.equal(registryActionOutcome(items), 'success');
@@ -170,7 +170,7 @@ test('follow results surface failures as mixed without hiding successes', () => 
     { key: '2', metricId: 'm2', metricLabel: 'M2', targetId: 'sales', targetKind: 'GROUP', targetLabel: 'Group Sales', status: 'failed' },
   ];
   assert.equal(registryActionOutcome(items), 'mixed');
-  assert.equal(registryTargetHeadline('follow', summarizeRegistryTargets(items)[0]), 'Group Sales now follows 1 of 2 metrics (1 failed)');
+  assert.equal(registryTargetHeadline('follow', summarizeRegistryTargets(items).summaries[0]), 'Group Sales now follows 1 of 2 metrics (1 failed)');
 });
 
 test('same-named users and groups keep separate subscription results and counts', () => {
@@ -186,7 +186,7 @@ test('same-named users and groups keep separate subscription results and counts'
     metricLabels: new Map(),
     targetLabels: new Map([[targetLabelKey('USER', 'sales'), 'Sales'], [targetLabelKey('GROUP', 'sales'), 'Sales']]),
   });
-  const summaries = summarizeRegistryTargets(reconciled.items);
+  const { summaries } = summarizeRegistryTargets(reconciled.items);
   assert.equal(summaries.length, 2);
   assert.deepEqual(summaries.map(summary => registryTargetHeadline('follow', summary)), [
     'User Sales now follows 1 of 2 metrics (1 failed)',
@@ -195,7 +195,7 @@ test('same-named users and groups keep separate subscription results and counts'
 });
 
 test('same-named users retain distinct result identities', () => {
-  const summaries = summarizeRegistryTargets(['one', 'two'].map(targetId => ({
+  const { summaries } = summarizeRegistryTargets(['one', 'two'].map(targetId => ({
     key: targetId, metricId: 'metric', metricLabel: 'Metric', targetId, targetKind: 'USER', targetLabel: 'Sales', status: 'created',
   })));
   assert.deepEqual(summaries.map(summary => summary.targetLabel), ['User Sales (one)', 'User Sales (two)']);
