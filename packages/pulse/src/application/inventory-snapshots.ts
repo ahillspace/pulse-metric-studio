@@ -13,14 +13,21 @@ interface InventorySnapshot {
   owner: PulseDraftContext;
   sessionContext: ReturnType<typeof getSessionContext>;
   userId: string;
-  inventory: PulseInventoryResponse;
+  inventory: PulseInventoryResponse & { revision: number };
   facts: Map<string, InventorySourceFact>;
   disputedMetricIds: Set<string>;
   omittedClaims: OmittedMetricClaim[];
   lastCleanRead: number;
 }
 interface Changes { upserts: PulseInventoryPatch['upserts']; removedMetricIds: string[]; removedDefinitionIds: string[] }
-interface OwnerState { lifetimeId: string; readGeneration: number; revision: number; sequence: number; latest?: InventorySnapshot; journal: Array<{ sequence: number; changes: Changes; conflicts: PulseInventoryResponse['failures'] }>; pendingReads: Map<string, number>; deletedMetrics: Map<string, number>; deletedDefinitions: Map<string, number>; activeMutations: Map<string, { sequence: number; count: number }> }
+interface JournalEntry {
+  sequence: number;
+  revision: number;
+  readGeneration: number;
+  changes: Changes;
+  conflicts: PulseInventoryResponse['failures'];
+}
+interface OwnerState { lifetimeId: string; readGeneration: number; revision: number; sequence: number; latest?: InventorySnapshot; journal: JournalEntry[]; pendingReads: Map<string, number>; deletedMetrics: Map<string, number>; deletedDefinitions: Map<string, number>; activeMutations: Map<string, { sequence: number; count: number }> }
 const snapshots = new WeakMap<TableauSession, Map<string, InventorySnapshot>>();
 const owners = new WeakMap<TableauSession, { context: ReturnType<typeof getSessionContext>; coordinates: string; states: Map<string, OwnerState> }>();
 function ownerKey(owner: PulseDraftContext): string { return JSON.stringify([owner.connectionId, owner.serverUrl, owner.siteId, owner.datasourceLuid]); }
@@ -36,12 +43,28 @@ function stateFor(session: TableauSession, owner: PulseDraftContext): OwnerState
 }
 // A late conflict can disprove earlier reviews. A newer clean view still
 // authorizes its own reviews, even if its request finished first.
-function invalidateReviews(session: TableauSession, lifetimeId: string, disputed: Set<string>, generation: number): void {
+function invalidateReviews(session: TableauSession, state: OwnerState, disputed: Set<string>, generation: number, replayed: JournalEntry[] = []): void {
   if (!disputed.size) return;
-  for (const prior of snapshots.get(session)?.values() ?? []) {
-    if (prior.inventory.lifetimeId !== lifetimeId || prior.lastCleanRead > generation) continue;
-    for (const { metrics } of prior.inventory.definitions) {
-      for (const { metricId } of metrics) if (disputed.has(metricId)) prior.disputedMetricIds.add(metricId);
+  const retained = new Set(snapshots.get(session)?.values());
+  if (state.latest) retained.add(state.latest);
+  for (const prior of retained) {
+    if (prior.inventory.lifetimeId !== state.lifetimeId) continue;
+    if (prior.lastCleanRead > generation) {
+      // A patch replayed into this read is also disputed. Its authority starts
+      // at the patch revision and ends at the next independently clean read.
+      for (const entry of replayed) {
+        if (prior.inventory.revision < entry.revision || prior.lastCleanRead > entry.readGeneration) continue;
+        for (const { metric } of entry.changes.upserts) {
+          if (disputed.has(metric.metricId)) prior.disputedMetricIds.add(metric.metricId);
+        }
+      }
+    } else if (prior === state.latest) {
+      // A partial view may omit the disputed ID and receive it through a later patch.
+      for (const id of disputed) prior.disputedMetricIds.add(id);
+    } else {
+      for (const { metrics } of prior.inventory.definitions) {
+        for (const { metricId } of metrics) if (disputed.has(metricId)) prior.disputedMetricIds.add(metricId);
+      }
     }
   }
 }
@@ -153,15 +176,9 @@ export async function loadPulseInventory(session: TableauSession, datasourceLuid
       if (definition?.inventoryStatus === 'complete') definition.inventoryStatus = 'partial';
     }
   }
-  invalidateReviews(session, state.lifetimeId, disputedMetricIds, generation);
-  if (generation !== state.readGeneration && state.latest) {
-    // A partial view may omit the disputed ID and receive it through a later patch.
-    if (state.latest.lastCleanRead <= generation) {
-      for (const id of disputedMetricIds) state.latest.disputedMetricIds.add(id);
-    }
-    return structuredClone(state.latest.inventory);
-  }
-  const inventory: PulseInventoryResponse = { ...result, lifetimeId: state.lifetimeId, snapshotId: randomUUID(), viewId: randomUUID(), revision: ++state.revision };
+  invalidateReviews(session, state, disputedMetricIds, generation, pending);
+  if (generation !== state.readGeneration && state.latest) return structuredClone(state.latest.inventory);
+  const inventory: InventorySnapshot['inventory'] = { ...result, lifetimeId: state.lifetimeId, snapshotId: randomUUID(), viewId: randomUUID(), revision: ++state.revision };
   // A partial read may be missing the competing definition.
   const partial = inventory.truncated || inventory.failures.length > 0 || disputedMetricIds.size > 0;
   const lastCleanRead = partial ? state.latest?.lastCleanRead ?? 0 : generation;
@@ -252,13 +269,14 @@ export function patchPulseInventory(session: TableauSession, owner: PulseDraftCo
   const disputedUpserts = new Set<string>();
   if (changes.upserts.length) {
     omitAmbiguousMetrics(snapshot);
-    invalidateReviews(session, state.lifetimeId, disputedMetricIds, state.readGeneration);
     for (const { metric } of changes.upserts) if (disputedMetricIds.has(metric.metricId)) disputedUpserts.add(metric.metricId);
+    const newDisputes = new Set([...disputedUpserts].filter(id => !latest.disputedMetricIds.has(id)));
+    invalidateReviews(session, state, newDisputes, state.readGeneration);
     changes.upserts = changes.upserts.filter(({ metric }) => !disputedUpserts.has(metric.metricId));
   }
   if (state.pendingReads.size) {
     const conflicts = inventory.failures.filter(row => row.metricId && disputedUpserts.has(row.metricId));
-    state.journal.push({ sequence, changes, conflicts });
+    state.journal.push({ sequence, revision: inventory.revision, readGeneration: state.readGeneration, changes, conflicts });
   }
   pruneJournal(state);
   // This journal lives only for the active owner, with snapshots bounded independently.

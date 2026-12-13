@@ -118,7 +118,7 @@ test('a later ownership conflict blocks an open metric deletion without invalida
   assert.equal(newReview.targets[0]!.definitionId, 'second');
 });
 
-for (const newer of ['clean', 'partial', 'missing row']) test(`a late conflict closes earlier reviews while preserving the newer view (${newer})`, async t => {
+for (const newer of ['clean', 'partial', 'missing row', 'patched', 'clean before patch', 'clean after patch']) test(`a late conflict closes earlier reviews while preserving the newer view (${newer})`, async t => {
   const session: TableauSession = { serverUrl: 'https://refresh.test', siteContentUrl: 'site', siteId: 'site', userId: 'user', token: 'token', apiVersion: '3.27' };
   const context = { connectionId: 'connection', serverUrl: session.serverUrl, siteId: 'site', datasourceLuid: 'datasource' };
   const originalFetch = globalThis.fetch;
@@ -128,6 +128,7 @@ for (const newer of ['clean', 'partial', 'missing row']) test(`a late conflict c
   let lists = 0;
   const writes: string[] = [];
   const variant = { id: 'A', definition_id: 'first', is_default: false, specification: { filters: [] } };
+  const patchDuringRefresh = newer === 'patched' || newer === 'clean before patch' || newer === 'clean after patch';
   globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
     if (init?.method === 'DELETE') {
@@ -140,8 +141,10 @@ for (const newer of ['clean', 'partial', 'missing row']) test(`a late conflict c
     if (++lists === 2) {
       started.resolve();
       await pending.promise;
-      return Response.json({ metrics: [variant, { ...variant, is_default: true }] });
+      const primary = { ...variant, is_default: true };
+      return Response.json({ metrics: patchDuringRefresh ? [primary] : [variant, primary] });
     }
+    if (lists === 3 && patchDuringRefresh && newer !== 'clean before patch') return Response.json({ metrics: [] });
     if (lists === 3 && newer === 'missing row') return Response.json({ metrics: [], total_available: 1 });
     return Response.json({ metrics: [variant], ...(lists === 3 && newer === 'partial' ? { total_available: 2 } : {}) });
   };
@@ -151,18 +154,23 @@ for (const newer of ['clean', 'partial', 'missing row']) test(`a late conflict c
   const prior = await review((await load()).snapshotId);
   const late = load();
   await started.promise;
-  const latest = await load();
+  const upsert = (snapshotId: string) => patchPulseInventory(session, context, snapshotId, {
+    upserts: [{ definitionId: 'first', metric: exactMetricVariant('A', {}, variant) }],
+    removedMetricIds: [], removedDefinitionIds: [],
+  })!;
+  const fresh = await load();
+  const patch = patchDuringRefresh ? upsert(fresh.snapshotId) : undefined;
+  const patchedPlan = patch && await review(patch.snapshotId);
+  const latest = newer === 'clean after patch' ? await load() : patch?.inventory ?? fresh;
   pending.resolve();
   assert.deepEqual(await late, latest);
   await assert.rejects(service.execute(prior), { code: 'delete_selection_unavailable' });
+  if (patchedPlan) await assert.rejects(service.execute(patchedPlan), { code: 'delete_selection_unavailable' });
   assert.deepEqual(writes, []);
-  if (newer === 'clean') assert.equal((await review(latest.snapshotId)).targets[0]!.kind, 'metric');
+  if (newer === 'clean' || newer === 'clean after patch') assert.equal((await review(latest.snapshotId)).targets[0]!.kind, 'metric');
   else {
     await assert.rejects(review(latest.snapshotId), { code: 'delete_selection_unavailable' });
-    const patch = patchPulseInventory(session, context, latest.snapshotId, {
-      upserts: [{ definitionId: 'first', metric: exactMetricVariant('A', {}, variant) }],
-      removedMetricIds: [], removedDefinitionIds: [],
-    })!;
-    assert.deepEqual(patch.upserts, []);
+    assert.deepEqual(upsert(latest.snapshotId).upserts, []);
+    if (newer === 'clean before patch') assert.equal((await review(fresh.snapshotId)).targets[0]!.kind, 'metric');
   }
 });
