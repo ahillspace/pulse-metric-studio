@@ -65,6 +65,22 @@ test('switching to personal detail never upgrades retained unqualified site abse
   assert.equal(calls, 2);
 });
 
+test('a partial target read can contradict an earlier subscription even at the site record limit', async () => {
+  const dependencies: SubscriptionDependencies = { ...isolated,
+    listSubscriptionPage: async (_session, input) => {
+      if (!input.metricId) return {
+        subscriptions: Array.from({ length: 2000 }, (_, i) => ({ id: String(i), metricId: 'a', follower: { id: `user-${i}`, type: 'USER' as const } })),
+        nextPageToken: null,
+      };
+      if (input.pageToken) throw new Error('Continuation unavailable');
+      return { subscriptions: [{ id: '0', metricId: 'a', follower: { id: 'group', type: 'GROUP' } }], nextPageToken: 'more' };
+    },
+  };
+  const state = await getFollowState(fixture(), 'user-0', [], ['a'], { detail: true }, dependencies);
+  assert.equal(state.userFollowsByMetricId.a, undefined);
+  assert.ok(state.userFollowerIdsByMetricId.a?.includes('user-1'));
+});
+
 test('record exhaustion is terminal and explains why continuation is unavailable', async () => {
   const dependencies: SubscriptionDependencies = { ...isolated,
     listSubscriptionPage: async (_session, input) => ({ subscriptions: Array.from({ length: 2000 }, (_, index) => ({ metricId: input.metricId ?? 'a', follower: { id: `user-${index}`, type: 'USER' as const } })), nextPageToken: 'more' }),

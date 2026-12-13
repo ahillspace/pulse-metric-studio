@@ -251,10 +251,11 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
     if (!target || view.targeted.get(metricId) !== target) {
       entries.push({ metricId, subscriptions: null, complete: false, canLoadMore: true, diagnostic: { message: CHANGED_WHILE_LOADING } }); continue;
     }
-    const records = target.complete ? target.records : [...positives(metricId), ...target.records].slice(0, 2000);
+    // Reconcile both bounded reads before clipping the partial result for display.
+    const records = reconcileSubscriptionFollowers(target.complete ? target.records : [...positives(metricId), ...target.records]).slice(0, 2000);
     const hasEvidence = target.complete || records.length > 0;
     const canLoadMore = !target.complete && !target.terminal && target.pages < 20 && target.scanned < 2000;
-    entries.push({ metricId, subscriptions: hasEvidence ? reconcileSubscriptionFollowers(records) : null, complete: target.complete, canLoadMore, ...(!target.complete ? { diagnostic: { message: target.error instanceof Error ? target.error.message : MORE_FOLLOWERS } } : {}) });
+    entries.push({ metricId, subscriptions: hasEvidence ? records : null, complete: target.complete, canLoadMore, ...(!target.complete ? { diagnostic: { message: target.error instanceof Error ? target.error.message : MORE_FOLLOWERS } } : {}) });
   }
   assertCurrentView();
   const complete = entries.every(entry => entry.complete);

@@ -541,6 +541,7 @@ function subscriptionConfirmations(data: unknown, metricId: string): { records: 
   const rows = subscriptionRows(data);
   if (rows instanceof PulseContractError) return { records: [], diagnostic: rows.message };
   const records: SubscriptionRecord[] = [];
+  const rejectedIds = new Set<string>();
   let diagnostic: string | undefined;
   for (const [index, row] of rows.entries()) {
     try {
@@ -548,9 +549,12 @@ function subscriptionConfirmations(data: unknown, metricId: string): { records: 
     } catch (error) {
       if (!(error instanceof PulseContractError)) throw error;
       diagnostic ??= error.message;
+      // A malformed row still contradicts a confirmation for the same subscription.
+      if (isRecord(row)) for (const id of subscriptionIdentifiers(row)) rejectedIds.add(id);
     }
   }
-  return { records: reconcileSubscriptionFollowers(records), diagnostic };
+  const trusted = records.filter(row => !row.id || !rejectedIds.has(row.id));
+  return { records: reconcileSubscriptionFollowers(trusted), diagnostic };
 }
 
 export interface SubscriptionPage { subscriptions: SubscriptionRecord[]; nextPageToken: string | null }
@@ -957,15 +961,20 @@ export function reconcileSubscriptionFollowers(records: SubscriptionRecord[]): S
   return result;
 }
 
+function subscriptionIdentifiers(record: Record<string, unknown>): Set<string> {
+  const subscriptionIds = new Set(
+    [record.id, record.subscription_id, firstRecord(record.subscription)?.id]
+      .filter(value => value != null).map(stringValue),
+  );
+  if (!subscriptionIds.size && record.subscriber_id && record.follower) subscriptionIds.add(stringValue(record.subscriber_id));
+  return subscriptionIds;
+}
+
 function normalizeSubscriptionRecord(record: unknown, index: number, expectedMetricId?: string): SubscriptionRecord[] {
   if (!isRecord(record)) throw unsupportedContract(`subscription record ${index}`, record);
   const nestedSubscription = isRecord(record.subscription) ? record.subscription : undefined;
   const followers = subscriptionFollowers(record, nestedSubscription, index);
-  const subscriptionIds = new Set(
-    [record.id, record.subscription_id, nestedSubscription?.id]
-      .filter(value => value != null).map(stringValue),
-  );
-  if (!subscriptionIds.size && record.subscriber_id && record.follower) subscriptionIds.add(stringValue(record.subscriber_id));
+  const subscriptionIds = subscriptionIdentifiers(record);
   const metric = firstRecord(record.metric);
   const ids = [record.metric_id, nestedSubscription?.metric_id, metric?.id, firstRecord(metric?.metadata)?.id];
   const metricId = expectedMetricId ?? stringValue(ids.find(value => value !== undefined));
@@ -1010,13 +1019,13 @@ function subscriptionFollowers(
     addIds('GROUP', follower.group_id, follower.groupId, group?.id, group?.luid);
     addIds(undefined, follower.follower_id, follower.followerId);
     // The outer id belongs to the subscription itself.
-    if (follower !== record) addIds(undefined, follower.id, follower.luid);
+    addIds(undefined, follower !== record ? follower.id : undefined, follower.luid);
     if (follower === record.user) types.add('USER');
     if (follower === record.group) types.add('GROUP');
     for (const subject of [follower, user, group]) {
       if (!subject) continue;
       for (const value of [subject.type, subject.subjectType, subject.kind]) {
-        if (value !== undefined) types.add(stringValue(value).toUpperCase());
+        if (value != null) types.add(stringValue(value).toUpperCase());
       }
     }
     name ||= stringValue(follower.name ?? follower.fullName ?? user?.name ?? user?.fullName ?? group?.name);

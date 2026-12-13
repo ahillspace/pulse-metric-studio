@@ -56,7 +56,7 @@ test('ambiguous follower types cannot identify a subscription for deletion', asy
     }
     return Response.json({ subscriptions: [
       { id: 'unknown', follower: { id: 'recipient-a', type: 'NOT_A_USER', name: 'Sales' } },
-      { id: 'known', follower: { id: 'recipient-b', subjectType: 'user', name: 'Bob' } },
+      { subscription_id: 'known', follower_id: null, luid: 'recipient-b', type: null, subjectType: 'user', name: 'Bob' },
       { id: 'contradiction', follower: { user_id: 'recipient-c', type: 'GROUP', name: 'Sales' } },
     ] });
   };
@@ -323,6 +323,18 @@ for (const [problem, untrusted] of Object.entries({
   assert.match(results[0]?.error ?? '', /conflicting.*metric identity|unsupported.*record/i);
   assert.equal(results[1]?.error, undefined);
   assert.equal(posts, 1);
+});
+
+test('a malformed confirmation only disqualifies the subscription IDs it claims', async () => {
+  globalThis.fetch = async (_input, init) => Response.json({ subscriptions: init?.method === 'POST' ? [
+    { id: 'a', follower: { user_id: 'recipient-a' } },
+    { id: 'b', follower: { user_id: 'recipient-b' } },
+    { subscription: { id: 'c', follower: { group_id: 'recipient-c' } } },
+    { subscription_id: 'a', follower: { user_id: null } },
+    { id: 'c', metric_id: 'other', follower: { user_id: 'recipient-a' } },
+  ] : [] });
+  const results = await followTargets(session, { operations });
+  assert.deepEqual(results.map(row => row.status), ['unknown', 'followed', 'unknown']);
 });
 
 test('different metrics remain separate envelopes and duplicate recipients send once', async () => {
