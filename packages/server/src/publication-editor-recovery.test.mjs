@@ -126,7 +126,10 @@ test('Author recovers a lost response across renderer and backend restarts and r
   assert.equal(activeEditor(ui.getState()).pendingPublication, null);
 
   connect(session.userId);
-  await ui.getState().checkPublication('check');
+  await ui.getState().checkPublication('recover');
+  assert.equal(activeEditor(ui.getState()).receiptOpen, false);
+  ui.getState().showReceipt();
+  assert.equal(activeEditor(ui.getState()).receiptOpen, true);
   const recovered = activeEditor(ui.getState()).receipt;
   assert.equal(recovered.id, admitted.commandId);
   assert.ok(recovered.finishedAt);
