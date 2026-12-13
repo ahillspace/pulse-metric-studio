@@ -158,7 +158,6 @@ export async function listMetricsInventory(
         pageFailure = 'Pulse metric inventory has an invalid total.';
       else advertisedTotal = Math.max(advertisedTotal, data.total_available as number);
     }
-    let progressed = false;
     const beyondCutoff = new Map<string, PulseExactMetric>();
     for (const record of data.metrics) {
       if (!isRecord(record)) {
@@ -179,10 +178,8 @@ export async function listMetricsInventory(
       const duplicateConflict = previous && (previous.is_default !== record.is_default
         || !isDeepStrictEqual(inventorySpecifications(previous), inventorySpecifications(record)));
       if (conflict || duplicateConflict) {
-        const before = conflictingMetricIds.size;
         conflictingMetricIds.add(id);
         if (alias) conflictingMetricIds.add(alias);
-        if (conflictingMetricIds.size !== before) progressed = true;
       }
       if (previous) continue;
       if (pageFailure) {
@@ -190,7 +187,6 @@ export async function listMetricsInventory(
         continue;
       }
       metrics.set(id, record);
-      progressed = true;
     }
     if (pageFailure) return {
       ...partial(pageFailure),
@@ -206,7 +202,9 @@ export async function listMetricsInventory(
       // Exhaustion of the continuation protocol establishes completion, even when no total is supplied.
       return { metrics: [...metrics.values()], truncated: false };
     }
-    if (typeof next !== 'string' || !next.trim() || tokens.has(next) || !progressed)
+    // A fresh token can lead to conflicting evidence even after an empty or
+    // duplicate-only page. The page budget bounds streams of changing tokens.
+    if (typeof next !== 'string' || !next.trim() || tokens.has(next))
       return partial('Pulse metric inventory has an invalid or repeated continuation.');
     tokens.add(next);
     token = next;

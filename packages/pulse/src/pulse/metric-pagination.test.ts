@@ -394,3 +394,41 @@ for (const source of ['exact read', 'displayed row', 'cutoff', 'failed detail', 
     assert.deepEqual(update(snapshotId).upserts, []);
   });
 }
+
+for (const middle of ['equivalent rows', 'an empty page']) test(`a fresh continuation after ${middle} can disprove an earlier variant`, async () => {
+  const variant = { id: 'A', definition_id: 'first', is_default: false, specification: { filters: [] } };
+  const pages: Array<string | null> = [];
+  let deletes = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (init?.method === 'DELETE') {
+      deletes++;
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname.endsWith('/definitions')) return Response.json({ definitions: [
+      { metadata: { id: 'first' }, specification: { datasource: { id: 'datasource' } } },
+    ] });
+    const page = url.searchParams.get('page_token');
+    pages.push(page);
+    if (page === 'last') return Response.json({ metrics: [{ ...variant, is_default: true }] });
+    if (page === 'middle') return Response.json({ metrics: middle === 'an empty page' ? [] : [variant], next_page_token: 'last' });
+    return Response.json({ metrics: [variant, { ...variant, id: 'peer' }], next_page_token: 'middle' });
+  };
+  const { snapshotId, definitions } = await loadPulseInventory(session, 'datasource');
+  const service = new PulseDeletionService();
+  await assert.rejects(service.preview({
+    context, snapshotId, metricIds: ['A'], definitionIds: [], allowIncompleteInventory: true,
+  }).then(plan => service.execute(plan)), { code: 'delete_selection_unavailable' });
+  assert.equal(deletes, 0);
+  assert.deepEqual(pages, [null, 'middle', 'last']);
+  assert.deepEqual(definitions[0]!.metrics.map(row => row.metricId), ['peer']);
+});
+
+test('fresh continuation tokens remain bounded when every page repeats one metric', async () => {
+  let reads = 0;
+  globalThis.fetch = async () => Response.json({ metrics: [{ id: 'A' }], next_page_token: String(++reads) });
+  const inventory = await listMetricsInventory(session, 'first', { maxPages: 3 });
+  assert.equal(reads, 3);
+  assert.match(inventory.diagnostic!.message, /page limit/);
+  assert.deepEqual(inventory.metrics, [{ id: 'A' }]);
+});
