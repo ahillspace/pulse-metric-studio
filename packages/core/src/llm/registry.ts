@@ -426,7 +426,7 @@ export class ProviderRegistry {
   private setupProfile(protocol: LlmProtocol, command?: string): StoredLlmProfile {
     const commands = { opencode: this.environment.OPENCODE_BIN?.trim() || 'opencode', 'codex-cli': 'codex', 'claude-code': 'claude' };
     if (protocol !== 'opencode' && protocol !== 'codex-cli' && protocol !== 'claude-code') throw new LlmModelCatalogError('Setup checks require a local CLI protocol.');
-    return resolveLlmProfile({ id: `${protocol}-setup`, label: protocol, protocol, model: '', command: command?.trim() || commands[protocol], authMode: protocol === 'opencode' ? 'none' : 'local-account' });
+    return resolveLlmProfile({ id: `${protocol}-setup`, label: protocol, protocol, model: '', command: command?.trim() ?? commands[protocol], authMode: protocol === 'opencode' ? 'none' : 'local-account' });
   }
 
   private async checkedProviderHealth(provider: LlmProvider, profile?: StoredLlmProfile, selection = false): Promise<LlmProviderHealth> {

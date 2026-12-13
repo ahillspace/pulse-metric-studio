@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import Fastify from 'fastify';
 import { registerLlmRoutes } from './routes.js';
+import { OpencodeCliProvider } from './providers/opencode-cli.js';
 import type { LlmProfileWrite } from '@pulse-metric-studio/shared';
 import {
   LlmModelCatalogError,
@@ -125,14 +126,38 @@ test('explicit environment profiles remain available and saved profiles take pre
   assert.equal(profiles.find(profile => profile.id === 'openai-compat')?.model, 'api-model');
 });
 
-test('OpenCode executable location alone is a setup preference, not a configured provider', async () => {
-  let command = '';
-  const registry = new ProviderRegistry({ store: memoryProfiles([]), stateStore: memoryState(null), environment: { OPENCODE_BIN: 'custom-opencode' }, providerFactory: withModels(async profile => { command = profile.command; return []; }) });
+test('OpenCode setup uses the environment launcher only when the command is omitted', async () => {
+  const launches: string[] = [];
+  const registry = new ProviderRegistry({
+    store: memoryProfiles([]), stateStore: memoryState(null), environment: { OPENCODE_BIN: 'custom-opencode' },
+    providerFactory: profile => new OpencodeCliProvider(profile, {
+      resolve: async file => { launches.push(file); return { file }; },
+      listModels: async () => 'example/model\n{"providerID":"example","id":"model"}',
+    }),
+  });
   assert.deepEqual(await registry.listProfiles(), []);
   await registry.listSetupModels();
-  assert.equal(command, 'custom-opencode');
   await registry.listSetupModels('opencode', 'other-opencode');
-  assert.equal(command, 'other-opencode');
+  assert.deepEqual(launches.splice(0), ['custom-opencode', 'other-opencode']);
+
+  const saved = await registry.saveProfile({ ...openCodeWrite('example/model'), command: '' });
+  await registry.listModels(saved.id);
+  assert.equal(saved.command, '');
+  assert.deepEqual(launches.splice(0), ['opencode', 'opencode']);
+
+  const app = Fastify();
+  registerLlmRoutes(app, { service: registry });
+  try {
+    const blankCommands = [saved.command, '  '];
+    for (const action of ['models', 'status']) {
+      const url = `/api/llm/setup/opencode/${action}`;
+      for (const command of blankCommands) {
+        const response = await app.inject({ method: 'POST', url, payload: { command } });
+        assert.equal(response.statusCode, 200, response.body);
+      }
+      assert.deepEqual(launches.splice(0), ['opencode', 'opencode'], action);
+    }
+  } finally { await app.close(); }
 });
 
 test('stored automatic selection migrates to OpenCode and reports yellow readiness', async () => {
