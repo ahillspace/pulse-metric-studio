@@ -15,6 +15,7 @@ interface InventorySnapshot {
   userId: string;
   inventory: PulseInventoryResponse;
   facts: Map<string, InventorySourceFact>;
+  disputedMetricIds: Set<string>;
 }
 interface Changes { upserts: PulseInventoryPatch['upserts']; removedMetricIds: string[]; removedDefinitionIds: string[] }
 interface OwnerState { lifetimeId: string; readGeneration: number; revision: number; sequence: number; latest?: InventorySnapshot; journal: Array<{ sequence: number; changes: Changes; conflicts: PulseInventoryResponse['failures'] }>; pendingReads: Map<string, number>; deletedMetrics: Map<string, number>; deletedDefinitions: Map<string, number>; activeMutations: Map<string, { sequence: number; count: number }> }
@@ -48,26 +49,20 @@ function retain(session: TableauSession, snapshot: InventorySnapshot): PulseInve
   return structuredClone(snapshot.inventory);
 }
 // Deletion and source facts use metric IDs alone. No definition can claim a shared ID.
-function omitAmbiguousMetrics(inventory: PulseInventoryResponse, facts: Map<string, InventorySourceFact>): Set<string> {
+function omitAmbiguousMetrics(inventory: PulseInventoryResponse, facts: Map<string, InventorySourceFact>, ambiguous: Set<string>): void {
   const ownerById = new Map<string, string>();
-  const ambiguous = new Set<string>();
   function claim(metricId: string, definitionId: string): void {
     const owner = ownerById.get(metricId);
     if (owner !== undefined && owner !== definitionId) ambiguous.add(metricId);
     ownerById.set(metricId, definitionId);
   }
   // A patch cannot resolve competing claims omitted from the same inventory view.
-  for (const { metricId, definitionId, stage } of inventory.failures) {
-    if (!metricId) continue;
-    claim(metricId, definitionId);
-    // A metric-specific listing failure records a conflict within that definition.
-    if (stage === 'list_metrics') ambiguous.add(metricId);
-  }
+  for (const { metricId, definitionId } of inventory.failures) if (metricId) claim(metricId, definitionId);
   const alreadyReported = new Set(ambiguous);
   for (const { definitionId, metrics } of inventory.definitions) {
     for (const { metricId } of metrics) claim(metricId, definitionId);
   }
-  if (!ambiguous.size) return ambiguous;
+  if (!ambiguous.size) return;
   for (const metricId of ambiguous) facts.delete(metricId);
   for (const definition of inventory.definitions) {
     definition.metrics = definition.metrics.filter(({ metricId }) => {
@@ -80,10 +75,17 @@ function omitAmbiguousMetrics(inventory: PulseInventoryResponse, facts: Map<stri
       return false;
     });
   }
-  return ambiguous;
 }
 function apply(inventory: PulseInventoryResponse, changes: Changes): void {
   inventory.definitions = inventory.definitions.filter(definition => !changes.removedDefinitionIds.includes(definition.definitionId));
+  // A confirmed variant still identifies its owner if a refresh omitted its parent.
+  const visible = new Set(inventory.definitions.map(definition => definition.definitionId));
+  for (const { definitionId, metric } of changes.upserts) {
+    if (!visible.has(definitionId)) inventory.failures.push({
+      definitionId, metricId: metric.metricId, stage: 'parse_metric',
+      diagnostic: { message: 'The metric definition is absent from the current inventory.' },
+    });
+  }
   for (const definition of inventory.definitions) {
     definition.metrics = definition.metrics.filter(metric => !changes.removedMetricIds.includes(metric.metricId));
     for (const upsert of changes.upserts.filter(entry => entry.definitionId === definition.definitionId)) {
@@ -105,7 +107,8 @@ export async function loadPulseInventory(session: TableauSession, datasourceLuid
   const readId = randomUUID(); state.pendingReads.set(readId, startedSequence);
   try {
   const facts = new Map<string, InventorySourceFact>();
-  const result = await getExistingMetrics(session, datasourceLuid, defaultDependencies, { ...options, capture: (definition, metric, acquiredAt) => {
+  const disputedMetricIds = new Set<string>();
+  const result = await getExistingMetrics(session, datasourceLuid, defaultDependencies, { ...options, disputedMetricIds, capture: (definition, metric, acquiredAt) => {
     const id = String(metric.id ?? metric.metadata?.id ?? '');
     facts.set(id, structuredClone({ definition, metric, acquiredAt }));
   } });
@@ -122,15 +125,16 @@ export async function loadPulseInventory(session: TableauSession, datasourceLuid
       const key = JSON.stringify([failure.definitionId, failure.metricId]);
       if (replayed.has(key)) continue;
       replayed.add(key);
+      if (failure.metricId) disputedMetricIds.add(failure.metricId);
       inventory.failures.push(failure);
       const definition = inventory.definitions.find(node => node.definitionId === failure.definitionId);
       if (definition?.inventoryStatus === 'complete') definition.inventoryStatus = 'partial';
     }
   }
-  omitAmbiguousMetrics(inventory, facts);
+  omitAmbiguousMetrics(inventory, facts, disputedMetricIds);
   // Merge original acquisition facts for local rows that a pending refresh could not yet list.
   for (const [id, fact] of state.latest?.facts ?? []) if (!facts.has(id) && inventory.definitions.some(definition => definition.metrics.some(metric => metric.metricId === id))) facts.set(id, structuredClone(fact));
-  const snapshot = { owner: structuredClone(owner), sessionContext, userId, inventory, facts };
+  const snapshot = { owner: structuredClone(owner), sessionContext, userId, inventory, facts, disputedMetricIds };
   state.latest = snapshot;
   return retain(session, snapshot);
   } finally {
@@ -176,6 +180,10 @@ function ownedSnapshot(session: TableauSession, owner: PulseDraftContext, snapsh
 export function getPulseInventorySnapshot(session: TableauSession, owner: PulseDraftContext, snapshotId: string): PulseInventoryResponse {
   return structuredClone(ownedSnapshot(session, owner, snapshotId).inventory);
 }
+export function getDisputedMetricIds(session: TableauSession, owner: PulseDraftContext): ReadonlySet<string> {
+  requirePulseOwner(owner, session);
+  return new Set(stateFor(session, owner).latest?.disputedMetricIds);
+}
 export function getInventorySourceFacts(session: TableauSession, snapshotId: string, sourceIds: string[]): { owner: PulseDraftContext; viewId: string; facts: Map<string, InventorySourceFact> } {
   const snapshot = snapshots.get(session)?.get(snapshotId);
   if (!snapshot) throw refreshRequired();
@@ -201,10 +209,11 @@ export function patchPulseInventory(session: TableauSession, owner: PulseDraftCo
   const sequence = ++state.sequence;
   for (const id of changes.removedMetricIds) state.deletedMetrics.set(id, sequence);
   for (const id of changes.removedDefinitionIds) state.deletedDefinitions.set(id, sequence);
+  const disputedMetricIds = new Set(latest.disputedMetricIds);
   const disputed = new Set<string>();
   if (changes.upserts.length) {
-    const ambiguous = omitAmbiguousMetrics(inventory, facts);
-    for (const { metric } of changes.upserts) if (ambiguous.has(metric.metricId)) disputed.add(metric.metricId);
+    omitAmbiguousMetrics(inventory, facts, disputedMetricIds);
+    for (const { metric } of changes.upserts) if (disputedMetricIds.has(metric.metricId)) disputed.add(metric.metricId);
     changes.upserts = changes.upserts.filter(({ metric }) => !disputed.has(metric.metricId));
   }
   if (state.pendingReads.size) {
@@ -213,7 +222,7 @@ export function patchPulseInventory(session: TableauSession, owner: PulseDraftCo
   }
   pruneJournal(state);
   // This journal lives only for the active owner, with snapshots bounded independently.
-  const snapshot = { ...latest, inventory, facts }; state.latest = snapshot; retain(session, snapshot);
+  const snapshot = { ...latest, inventory, facts, disputedMetricIds }; state.latest = snapshot; retain(session, snapshot);
   return { version: 1, lifetimeId: state.lifetimeId, inventory: structuredClone(inventory), baseSnapshotId: latest.inventory.snapshotId, snapshotId: inventory.snapshotId, viewId: inventory.viewId, revision: inventory.revision, ...structuredClone(changes) };
 }
 export function getInventoryView(session: TableauSession, snapshotId: string): { viewId: string; metricIds: string[] } {

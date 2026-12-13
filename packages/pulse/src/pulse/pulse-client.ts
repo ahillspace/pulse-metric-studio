@@ -126,18 +126,17 @@ export async function listMetricsInventory(
   limits: { maxPages?: number; maxItems?: number } = {},
 ): Promise<PulseMetricInventory> {
   // Keep ambiguous IDs in the page and item accounting, but never return either row.
-  const metrics = new Map<string, PulseExactMetric | null>();
-  const conflictingMetricIds: string[] = [];
-  const retained = () => [...metrics.values()].filter(metric => metric !== null);
+  const metrics = new Map<string, PulseExactMetric>();
+  const conflictingMetricIds = new Set<string>();
   const tokens = new Set<string>();
   const maxPages = Math.max(1, Math.trunc(limits.maxPages ?? 200));
   const maxItems = Math.max(1, Math.trunc(limits.maxItems ?? 100000));
   let token = '';
   let advertisedTotal = 0;
   const partial = (reason: string | PulseProviderDiagnostic): PulseMetricInventory => ({
-    metrics: retained(), truncated: true,
+    metrics: [...metrics].filter(([id]) => !conflictingMetricIds.has(id)).map(([, metric]) => metric), truncated: true,
     diagnostic: typeof reason === 'string' ? { message: reason } : reason,
-    ...(conflictingMetricIds.length ? { conflictingMetricIds } : {}),
+    ...(conflictingMetricIds.size ? { conflictingMetricIds: [...conflictingMetricIds] } : {}),
   });
   for (let page = 0; page < maxPages; page++) {
     let data: unknown;
@@ -159,32 +158,33 @@ export async function listMetricsInventory(
     for (const record of data.metrics) {
       if (!isRecord(record)) return partial('Pulse metric inventory contains a malformed record.');
       const metadata = isRecord(record.metadata) ? record.metadata : undefined;
-      const id = stringValue(record.id ?? metadata?.id);
+      const alias = stringValue(metadata?.id);
+      const id = stringValue(record.id) || alias;
       if (!id) return partial('Pulse metric inventory contains a record without an identifier.');
       const previous = metrics.get(id);
-      if (previous === null) continue;
-      if (previous) {
-        if (metricIdentityConflict(previous, id, definitionId, session.siteId)
-          || metricIdentityConflict(record, id, definitionId, session.siteId)
+      // Even a previously disputed ID can introduce a conflicting alias.
+      const conflict = metricIdentityConflict(record, id, definitionId, session.siteId);
+      if (conflict === 'metric' || (previous && (
+          conflict || metricIdentityConflict(previous, id, definitionId, session.siteId)
           || previous.is_default !== record.is_default
-          || !isDeepStrictEqual(inventorySpecifications(previous), inventorySpecifications(record))) {
-          metrics.set(id, null);
-          conflictingMetricIds.push(id);
-          progressed = true;
-        }
-        continue;
+          || !isDeepStrictEqual(inventorySpecifications(previous), inventorySpecifications(record))))) {
+        const before = conflictingMetricIds.size;
+        conflictingMetricIds.add(id);
+        if (alias) conflictingMetricIds.add(alias);
+        if (conflictingMetricIds.size !== before) progressed = true;
       }
+      if (previous) continue;
       if (metrics.size >= maxItems) return partial('Pulse metric inventory exceeds the local item limit.');
       metrics.set(id, record);
       progressed = true;
     }
     const next = data.next_page_token;
     if (next === undefined || next === null || next === '') {
-      if (conflictingMetricIds.length) return partial(METRIC_CONFLICT);
+      if (conflictingMetricIds.size) return partial(METRIC_CONFLICT);
       if (advertisedTotal > metrics.size)
         return partial('Pulse metric inventory ended before its advertised total or has an invalid total.');
       // Exhaustion of the continuation protocol establishes completion, even when no total is supplied.
-      return { metrics: retained(), truncated: false };
+      return { metrics: [...metrics.values()], truncated: false };
     }
     if (typeof next !== 'string' || !next.trim() || tokens.has(next) || !progressed)
       return partial('Pulse metric inventory has an invalid or repeated continuation.');

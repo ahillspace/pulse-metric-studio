@@ -66,3 +66,36 @@ test('local patches rebase pending refreshes, preserve reviewed evidence and fen
     assert.equal(lists, 2, 'All patching and deletion review stays local.');
   } finally { pending.resolve(); globalThis.fetch = originalFetch; clearSession(); }
 });
+
+test('a later ownership conflict blocks an open metric deletion without invalidating unrelated reviews', async t => {
+  const session: TableauSession = { serverUrl: 'https://example.test', siteContentUrl: 'site', siteId: 'site', userId: 'user', token: 'token', apiVersion: '3.27' };
+  const context = { connectionId: 'connection', serverUrl: session.serverUrl, siteId: 'site', datasourceLuid: 'datasource' };
+  const originalFetch = globalThis.fetch;
+  setSession(session, { connectionId: 'connection', patSecret: '' });
+  t.after(() => { globalThis.fetch = originalFetch; clearSession(); });
+  const writes: string[] = [];
+  let disputed = false;
+  globalThis.fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (init?.method === 'DELETE') {
+      writes.push(path);
+      return new Response(null, { status: 204 });
+    }
+    if (path.endsWith('/definitions')) return Response.json({
+      definitions: ['first', 'second'].map(id => ({ metadata: { id }, specification: { datasource: { id: 'datasource' } } })),
+    });
+    const owner = path.includes('/first/') ? 'first' : 'second';
+    const ids = owner === 'first' ? ['shared', 'peer'] : disputed ? ['shared'] : [];
+    return Response.json({ metrics: ids.map(id => ({ id, definition_id: owner, specification: { filters: [] }, is_default: false })) });
+  };
+  const { snapshotId } = await loadPulseInventory(session, 'datasource');
+  const service = new PulseDeletionService();
+  const review = (id: string) => service.preview({ context, snapshotId, metricIds: [id], definitionIds: [], allowIncompleteInventory: false });
+  const plan = await review('shared');
+  const peer = await review('peer');
+  disputed = true;
+  await loadPulseInventory(session, 'datasource', { refresh: true });
+  await assert.rejects(service.execute(plan), { code: 'delete_selection_unavailable' });
+  assert.deepEqual(writes, []);
+  assert.equal((await review('peer')).previewFingerprint, peer.previewFingerprint);
+});

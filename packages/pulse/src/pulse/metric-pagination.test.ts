@@ -159,6 +159,59 @@ for (const owner of ['first', 'second']) test(`an in-flight read listing the ${o
   assert.equal((await deletion.preview({ ...request, snapshotId: fresh.snapshotId })).targets[0]!.definitionId, owner);
 });
 
+test('a confirmed variant still claims its ID after its definition leaves the refreshed inventory', async () => {
+  const row = (id: string) => ({ id, definition_id: id, specification: { filters: [] }, is_default: false });
+  mockDefinitionLists(id => Response.json({ metrics: [row(id)] }), ['first', 'second']);
+  const base = await loadPulseInventory(session, 'datasource');
+  mockDefinitionLists(id => Response.json({ metrics: [row(id)] }), ['first']);
+  await loadPulseInventory(session, 'datasource', { refresh: true });
+  const patch = patchPulseInventory(session, context, base.snapshotId, {
+    upserts: [{ definitionId: 'second', metric: { ...base.definitions[1]!.metrics[0]!, metricId: 'first' } }],
+    removedMetricIds: [], removedDefinitionIds: [],
+  })!;
+  assert.deepEqual(patch.upserts, []);
+  await assert.rejects(new PulseDeletionService().preview({
+    context, snapshotId: patch.snapshotId, definitionIds: [], metricIds: ['first'], allowIncompleteInventory: true,
+  }), { code: 'delete_selection_unavailable' });
+});
+
+test('a conflicting metadata ID cannot become a deletion target under another definition', async () => {
+  mockDefinitionLists(id => Response.json({ metrics: [{
+    id, definition_id: id, specification: { filters: [] }, is_default: false,
+    ...(id === 'second' ? { metadata: { id: 'first' } } : {}),
+  }] }), ['first', 'second']);
+  const { snapshotId } = await loadPulseInventory(session, 'datasource');
+  await assert.rejects(new PulseDeletionService().preview({
+    context, snapshotId, definitionIds: [], metricIds: ['first'], allowIncompleteInventory: true,
+  }), { code: 'delete_selection_unavailable' });
+});
+
+test('a previously disputed ID can still introduce another conflicting alias', async () => {
+  globalThis.fetch = async () => Response.json({ metrics: [
+    { id: 'A', is_default: false }, { id: 'A', is_default: true },
+    { id: 'A', metadata: { id: 'B' } }, { id: 'B' }, { id: 'safe' },
+  ] });
+  const listed = await listMetricsInventory(session, 'first');
+  assert.deepEqual(listed.metrics, [{ id: 'safe' }]);
+  assert.deepEqual(listed.conflictingMetricIds, ['A', 'B']);
+});
+
+test('an exact metric read that contradicts its ID disqualifies both aliases', async () => {
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/definitions')) return Response.json({ definitions: [
+      { metadata: { id: 'first' }, specification: { datasource: { id: 'datasource' } } },
+    ] });
+    const metric = { id: 'A', definition_id: 'first', is_default: false, specification: { filters: [] } };
+    if (path.endsWith('/metrics')) return Response.json({ metrics: [{ id: 'A' }, { ...metric, id: 'B' }] });
+    return Response.json({ metric: { ...metric, metadata: { id: 'B' } } });
+  };
+  const { snapshotId } = await loadPulseInventory(session, 'datasource');
+  await assert.rejects(new PulseDeletionService().preview({
+    context, snapshotId, definitionIds: [], metricIds: ['B'], allowIncompleteInventory: true,
+  }), { code: 'delete_selection_unavailable' });
+});
+
 test('a repeated definition uses a single metric listing and retains its valid rows', async () => {
   let calls = 0;
   mockDefinitionLists(definitionId => Response.json({ metrics: [

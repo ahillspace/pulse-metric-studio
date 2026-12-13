@@ -53,7 +53,11 @@ export async function getExistingMetrics(
   session: TableauSession,
   datasourceLuid: string,
   dependencies: InventoryDependencies = defaultDependencies,
-  options: { refresh?: boolean; capture?: (definition: PulseDefinition, metric: PulseExactMetric, acquiredAt: number) => void } = {},
+  options: {
+    refresh?: boolean;
+    disputedMetricIds?: Set<string>;
+    capture?: (definition: PulseDefinition, metric: PulseExactMetric, acquiredAt: number) => void;
+  } = {},
 ): Promise<ExistingMetricsResult> {
   const inventory =
     dependencies === defaultDependencies
@@ -144,7 +148,10 @@ export async function getExistingMetrics(
         metricsTruncated = true;
         const diagnostic = listed.diagnostic ?? { message: 'Pulse metric inventory is incomplete.' };
         if (listed.conflictingMetricIds?.length) {
-          for (const metricId of listed.conflictingMetricIds) failures.push({ definitionId, metricId, stage: 'list_metrics', diagnostic });
+          for (const metricId of listed.conflictingMetricIds) {
+            options.disputedMetricIds?.add(metricId);
+            failures.push({ definitionId, metricId, stage: 'list_metrics', diagnostic });
+          }
         } else failures.push({ definitionId, stage: 'list_metrics', diagnostic });
       }
 
@@ -156,9 +163,7 @@ export async function getExistingMetrics(
           const summaryMetadata = isRecord(summaryRecord?.metadata)
             ? summaryRecord.metadata
             : undefined;
-          const metricId = stringValue(
-            summaryRecord?.id ?? summaryMetadata?.id,
-          );
+          const metricId = stringValue(summaryRecord?.id) || stringValue(summaryMetadata?.id);
           if (!metricId) {
             failures.push({
               definitionId,
@@ -170,14 +175,20 @@ export async function getExistingMetrics(
             });
             return null;
           }
+          function rejectIdentity(record: PulseExactMetric, conflict: string) {
+            const diagnostic = { message: `Pulse metric inventory record has conflicting ${conflict} identity.` };
+            for (const id of new Set([metricId, stringValue(record.id), stringValue(record.metadata?.id)])) {
+              if (!id) continue;
+              options.disputedMetricIds?.add(id);
+              failures.push({ definitionId, metricId: id, stage: 'parse_metric', diagnostic });
+            }
+            return null;
+          }
           let metric: PulseExactMetric;
           const listedMetric = summary as PulseExactMetric;
           const listedDefinitionId = metricDefinitionId(listedMetric);
           const conflict = metricIdentityConflict(listedMetric, metricId, definitionId, session.siteId);
-          if (conflict) {
-            failures.push({ definitionId, metricId, stage: 'parse_metric', diagnostic: { message: `Pulse metric inventory record has conflicting ${conflict} identity.` } });
-            return null;
-          }
+          if (conflict) return rejectIdentity(listedMetric, conflict);
           try {
             metric = listedDefinitionId && metricSpecification(listedMetric) && typeof listedMetric.is_default === 'boolean'
               ? listedMetric
@@ -195,7 +206,7 @@ export async function getExistingMetrics(
           }
           try {
             const conflict = metricIdentityConflict(metric, metricId, definitionId, session.siteId);
-            if (conflict) throw new Error(`Exact metric ${metricId} has conflicting ${conflict} identity.`);
+            if (conflict) return rejectIdentity(metric, conflict);
             if (!metricDefinitionId(metric)) throw new Error(`Exact metric ${metricId} is missing its definition identifier.`);
             options.capture?.(definition, metric, definitionAcquiredAt.get(inventory) ?? Date.now());
             return exactMetricVariant(

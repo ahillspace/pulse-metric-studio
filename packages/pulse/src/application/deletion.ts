@@ -9,7 +9,7 @@ import { requirePulseOwner } from "./context.js";
 import { executeDeletes } from "./delete-execution.js";
 import { PulseApplicationError } from "./errors.js";
 import { fingerprint } from "./fingerprint.js";
-import { getPulseInventorySnapshot, patchPulseInventory, beginInventoryMutation, endInventoryMutation } from "./inventory-snapshots.js";
+import { getDisputedMetricIds, getPulseInventorySnapshot, patchPulseInventory, beginInventoryMutation, endInventoryMutation } from "./inventory-snapshots.js";
 import type { ExistingMetricsResult } from "./inventory.js";
 
 export interface DeleteDependencies {
@@ -76,7 +76,10 @@ export class PulseDeletionService {
         affectedMetricIds,
       });
     }
+    // A refresh need not replace the reviewed snapshot to disprove an ID's ownership.
+    const disputed = getDisputedMetricIds(session, request.context);
     for (const metricId of metricIds) {
+      if (disputed.has(metricId)) throw selectionUnavailable();
       const definition = inventory.definitions.find((entry) =>
         entry.metrics.some((metric) => metric.metricId === metricId),
       );
