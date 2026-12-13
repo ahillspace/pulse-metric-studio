@@ -123,6 +123,47 @@ for (const [source, mismatch] of [
   });
 }
 
+test('publication refuses conflicting duplicates across pages in either order', async () => {
+  const primary = { id: 'A', specification: monthToDate };
+  const flagged = { ...primary, is_default: true };
+  const variant = { ...primary, is_default: false };
+  for (const pair of [
+    [primary, variant],
+    [flagged, variant],
+    [flagged, { ...flagged, metric_specification: { filters: [{ field: 'Region' }] } }],
+    [flagged, { ...flagged, site_id: 'other' }],
+  ]) {
+    for (const [first, second] of [pair, [...pair].reverse()]) {
+      globalThis.fetch = async input => {
+        const url = new URL(String(input));
+        assert.ok(url.pathname.endsWith('/metrics'), 'a conflicting inventory cannot select a detail target');
+        return Response.json(url.searchParams.has('page_token')
+          ? { metrics: [second] }
+          : { metrics: [first], next_page_token: 'more' });
+      };
+      await assert.rejects(resolveDefaultMetricId(session, 'definition', 1), /conflicting/i);
+    }
+  }
+  globalThis.fetch = async () => Response.json({ metrics: [flagged, { ...flagged, metadata: { id: 'A', name: 'New name' } }] });
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 1), 'A');
+});
+
+test('a conflicting duplicate is excluded from partial inventory on the same page', async () => {
+  globalThis.fetch = async () => Response.json({ metrics: [
+    { id: 'B' }, { id: 'A', is_default: false }, { id: 'A', is_default: true },
+  ] });
+  const inventory = await listMetricsInventory(session, 'definition');
+  assert.equal(inventory.truncated, true);
+  assert.deepEqual(inventory.metrics, [{ id: 'B' }]);
+});
+
+test('an invalid list flag fails before selection even when another row advertises a default', async () => {
+  globalThis.fetch = async () => Response.json({ metrics: [
+    { id: 'A', is_default: 'true' }, { id: 'B', is_default: true, specification: monthToDate },
+  ] });
+  await assert.rejects(resolveDefaultMetricId(session, 'definition', 1), /identity/);
+});
+
 test('two explicitly listed defaults never select a follow target by order', async () => {
   globalThis.fetch = async () => Response.json({
     metrics: ['first', 'second'].map(id => ({ id, is_default: true, specification: monthToDate })),

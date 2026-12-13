@@ -298,6 +298,8 @@ Publication excludes variants marked `is_default: false` even when their timefra
 It also excludes dimension-filtered variants.
 If both the list and detail omit the flag, the compatibility path requires a fresh detail read and a single metric ID across all complete list reads.
 After multiple IDs appear, automatic following requires explicit default confirmation.
+A repeated metric ID with conflicting ownership, default flags or specifications makes the inventory incomplete.
+The conflicting metric is omitted from the partial inventory and publication cannot use it for automatic following.
 Reads that return only these variants or no metrics leave resolution pending while Tableau propagates the default metric.
 Permission failures and malformed Pulse response contracts fail resolution immediately.
 Retryable read failures retain the final provider diagnostic when polling exhausts; a later healthy empty read restores pending visibility.

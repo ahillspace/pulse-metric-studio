@@ -1,4 +1,6 @@
 interface PulseDefinitionResponse { definition?: { metadata?: { id?: string; name?: string } } }
+import { isDeepStrictEqual } from 'node:util';
+import { metricIdentityConflict } from './metric-facts.js';
 import type { TableauSession } from '@pulse-metric-studio/core';
 import { TableauError,TableauMutationStoppedError,TABLEAU_MUTATION_TIMEOUT_MS,TableauMutationPacer,tableauMutationProgress,TableauResponseSizeError,apiPath,deleteReq,getJson,isPastEndError,postJson,logTableauEvent,withTableauOperation } from '@pulse-metric-studio/core';
 import { boundedProviderDiagnostic,type PulseProviderDiagnostic } from './provider-diagnostics.js';
@@ -114,14 +116,13 @@ export async function listMetricsInventory(
   definitionId: string,
   limits: { maxPages?: number; maxItems?: number } = {},
 ): Promise<PulseMetricInventory> {
-  const metrics: PulseExactMetric[] = [];
-  const ids = new Set<string>();
+  const metrics = new Map<string, PulseExactMetric>();
   const tokens = new Set<string>();
   const maxPages = Math.max(1, Math.trunc(limits.maxPages ?? 200));
   const maxItems = Math.max(1, Math.trunc(limits.maxItems ?? 100000));
   let token = '';
   let advertisedTotal = 0;
-  const partial = (message: string): PulseMetricInventory => ({ metrics, truncated: true, diagnostic: { message } });
+  const partial = (message: string): PulseMetricInventory => ({ metrics: [...metrics.values()], truncated: true, diagnostic: { message } });
   for (let page = 0; page < maxPages; page++) {
     let data: unknown;
     try {
@@ -130,7 +131,7 @@ export async function listMetricsInventory(
       data = await getJson<unknown>(session, `${PULSE}/definitions/${encodeURIComponent(definitionId)}/metrics?${query}`);
     } catch (error) {
       if ((error instanceof TableauError && error.kind === 'auth') || page === 0) throw error;
-      return { metrics, truncated: true, diagnostic: boundedProviderDiagnostic(error), ...(error instanceof TableauResponseSizeError ? { responseSizeExceeded: true as const } : {}) };
+      return { metrics: [...metrics.values()], truncated: true, diagnostic: boundedProviderDiagnostic(error), ...(error instanceof TableauResponseSizeError ? { responseSizeExceeded: true as const } : {}) };
     }
     if (!isRecord(data) || !Array.isArray(data.metrics)) return partial('Pulse metric inventory page requires a metrics array.');
     if (data.total_available !== undefined) {
@@ -138,25 +139,36 @@ export async function listMetricsInventory(
         return partial('Pulse metric inventory has an invalid total.');
       advertisedTotal = Math.max(advertisedTotal, data.total_available as number);
     }
-    const before = metrics.length;
+    const before = metrics.size;
     for (const record of data.metrics) {
       if (!isRecord(record)) return partial('Pulse metric inventory contains a malformed record.');
       const metadata = isRecord(record.metadata) ? record.metadata : undefined;
       const id = stringValue(record.id ?? metadata?.id);
       if (!id) return partial('Pulse metric inventory contains a record without an identifier.');
-      if (ids.has(id)) continue;
-      if (metrics.length >= maxItems) return partial('Pulse metric inventory exceeds the local item limit.');
-      ids.add(id);
-      metrics.push(record as PulseExactMetric);
+      const previous = metrics.get(id);
+      if (previous) {
+        // A conflicting row cannot be used for publication or retained as a deletion target.
+        if (metricIdentityConflict(previous, id, definitionId, session.siteId)
+          || metricIdentityConflict(record, id, definitionId, session.siteId)
+          || previous.is_default !== record.is_default
+          || !isDeepStrictEqual(previous.specification, record.specification)
+          || !isDeepStrictEqual(previous.metric_specification, record.metric_specification)) {
+          metrics.delete(id);
+          return partial('Pulse metric inventory contains conflicting records for the same metric.');
+        }
+        continue;
+      }
+      if (metrics.size >= maxItems) return partial('Pulse metric inventory exceeds the local item limit.');
+      metrics.set(id, record);
     }
     const next = data.next_page_token;
     if (next === undefined || next === null || next === '') {
-      if (advertisedTotal > metrics.length)
+      if (advertisedTotal > metrics.size)
         return partial('Pulse metric inventory ended before its advertised total or has an invalid total.');
       // Exhaustion of the continuation protocol establishes completion, even when no total is supplied.
-      return { metrics, truncated: false };
+      return { metrics: [...metrics.values()], truncated: false };
     }
-    if (typeof next !== 'string' || !next.trim() || tokens.has(next) || metrics.length === before)
+    if (typeof next !== 'string' || !next.trim() || tokens.has(next) || metrics.size === before)
       return partial('Pulse metric inventory has an invalid or repeated continuation.');
     tokens.add(next);
     token = next;
@@ -213,11 +225,7 @@ const DEFAULT_METRIC_DETAILS_PER_POLL = 5;
 type DefaultMetricScanState = 'pending' | 'checked' | 'variant';
 
 function assertPublicationMetric(metric: PulseExactMetric, id: string, definitionId: string, siteId: string): void {
-  const matches = (expected: string, ...ids: unknown[]) => ids.every(value => value === undefined || value === expected);
-  if (!(metric.id || metric.metadata?.id) ||
-      !matches(id, metric.id, metric.metadata?.id) ||
-      !matches(definitionId, metric.definition_id, metric.specification_reference?.definition_id, metric.definition?.metadata?.id) ||
-      !matches(siteId, metric.site_id, metric.site?.id) ||
+  if (!(metric.id || metric.metadata?.id) || metricIdentityConflict(metric, id, definitionId, siteId) ||
       (metric.is_default !== undefined && typeof metric.is_default !== 'boolean')) {
     throw new PulseContractError('Tableau did not return the requested metric identity.');
   }
@@ -233,6 +241,7 @@ async function findDefaultMetric(
   // Track all IDs before any detail read can interrupt this poll.
   for (const metric of metrics) {
     const id = stringValue(metric.id ?? metric.metadata?.id);
+    assertPublicationMetric(metric, id, definitionId, siteId);
     if (metric.is_default === false) inspected.set(id, 'variant');
     else if (!inspected.has(id)) inspected.set(id, 'pending');
   }
@@ -243,7 +252,6 @@ async function findDefaultMetric(
   let reads = 0;
   for (const candidate of candidates) {
     const id = stringValue(candidate.id ?? candidate.metadata?.id);
-    assertPublicationMetric(candidate, id, definitionId, siteId);
     let timeframe = publicationTimeframe(candidate);
     if (timeframe === 'filtered' || (!explicit && candidates.length > 1 && timeframe === 'other')) {
       inspected.set(id, 'variant');
