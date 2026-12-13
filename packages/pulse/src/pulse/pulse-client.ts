@@ -111,18 +111,26 @@ export async function getPulseMetric(session: TableauSession, metricId: string, 
   return candidate as PulseExactMetric;
 }
 
+// Either alias can carry the whole specification. A second, distinct value is also evidence.
+function inventorySpecifications(metric: PulseExactMetric) {
+  const { specification, metric_specification: alternate } = metric;
+  return [specification === undefined ? alternate : specification, alternate === undefined ? specification : alternate];
+}
+
 export async function listMetricsInventory(
   session: TableauSession,
   definitionId: string,
   limits: { maxPages?: number; maxItems?: number } = {},
 ): Promise<PulseMetricInventory> {
-  const metrics = new Map<string, PulseExactMetric>();
+  // Keep ambiguous IDs in the page and item accounting, but never return either row.
+  const metrics = new Map<string, PulseExactMetric | null>();
+  const retained = () => [...metrics.values()].filter(metric => metric !== null);
   const tokens = new Set<string>();
   const maxPages = Math.max(1, Math.trunc(limits.maxPages ?? 200));
   const maxItems = Math.max(1, Math.trunc(limits.maxItems ?? 100000));
   let token = '';
   let advertisedTotal = 0;
-  const partial = (message: string): PulseMetricInventory => ({ metrics: [...metrics.values()], truncated: true, diagnostic: { message } });
+  const partial = (message: string): PulseMetricInventory => ({ metrics: retained(), truncated: true, diagnostic: { message } });
   for (let page = 0; page < maxPages; page++) {
     let data: unknown;
     try {
@@ -131,7 +139,7 @@ export async function listMetricsInventory(
       data = await getJson<unknown>(session, `${PULSE}/definitions/${encodeURIComponent(definitionId)}/metrics?${query}`);
     } catch (error) {
       if ((error instanceof TableauError && error.kind === 'auth') || page === 0) throw error;
-      return { metrics: [...metrics.values()], truncated: true, diagnostic: boundedProviderDiagnostic(error), ...(error instanceof TableauResponseSizeError ? { responseSizeExceeded: true as const } : {}) };
+      return { metrics: retained(), truncated: true, diagnostic: boundedProviderDiagnostic(error), ...(error instanceof TableauResponseSizeError ? { responseSizeExceeded: true as const } : {}) };
     }
     if (!isRecord(data) || !Array.isArray(data.metrics)) return partial('Pulse metric inventory page requires a metrics array.');
     if (data.total_available !== undefined) {
@@ -146,15 +154,13 @@ export async function listMetricsInventory(
       const id = stringValue(record.id ?? metadata?.id);
       if (!id) return partial('Pulse metric inventory contains a record without an identifier.');
       const previous = metrics.get(id);
+      if (previous === null) continue;
       if (previous) {
-        // A conflicting row cannot be used for publication or retained as a deletion target.
         if (metricIdentityConflict(previous, id, definitionId, session.siteId)
           || metricIdentityConflict(record, id, definitionId, session.siteId)
           || previous.is_default !== record.is_default
-          || !isDeepStrictEqual(previous.specification, record.specification)
-          || !isDeepStrictEqual(previous.metric_specification, record.metric_specification)) {
-          metrics.delete(id);
-          return partial('Pulse metric inventory contains conflicting records for the same metric.');
+          || !isDeepStrictEqual(inventorySpecifications(previous), inventorySpecifications(record))) {
+          metrics.set(id, null);
         }
         continue;
       }
@@ -163,10 +169,14 @@ export async function listMetricsInventory(
     }
     const next = data.next_page_token;
     if (next === undefined || next === null || next === '') {
+      const rows = retained();
+      if (rows.length !== metrics.size) {
+        return { metrics: rows, truncated: true, diagnostic: { message: 'Pulse metric inventory contains conflicting records for the same metric.' } };
+      }
       if (advertisedTotal > metrics.size)
         return partial('Pulse metric inventory ended before its advertised total or has an invalid total.');
       // Exhaustion of the continuation protocol establishes completion, even when no total is supplied.
-      return { metrics: [...metrics.values()], truncated: false };
+      return { metrics: rows, truncated: false };
     }
     if (typeof next !== 'string' || !next.trim() || tokens.has(next) || metrics.size === before)
       return partial('Pulse metric inventory has an invalid or repeated continuation.');

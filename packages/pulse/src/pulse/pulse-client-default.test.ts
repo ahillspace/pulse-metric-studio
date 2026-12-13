@@ -144,17 +144,23 @@ test('publication refuses conflicting duplicates across pages in either order', 
       await assert.rejects(resolveDefaultMetricId(session, 'definition', 1), /conflicting/i);
     }
   }
-  globalThis.fetch = async () => Response.json({ metrics: [flagged, { ...flagged, metadata: { id: 'A', name: 'New name' } }] });
+  globalThis.fetch = async () => Response.json({ metrics: [
+    flagged, { metadata: { id: 'A', name: 'New name' }, is_default: true, metric_specification: monthToDate },
+  ] });
   assert.equal(await resolveDefaultMetricId(session, 'definition', 1), 'A');
 });
 
-test('a conflicting duplicate is excluded from partial inventory on the same page', async () => {
-  globalThis.fetch = async () => Response.json({ metrics: [
-    { id: 'B' }, { id: 'A', is_default: false }, { id: 'A', is_default: true },
-  ] });
+test('partial inventory keeps unrelated rows and excludes every conflicting ID across pages', async () => {
+  const a = { id: 'A', is_default: false };
+  globalThis.fetch = async input => Response.json(new URL(String(input)).searchParams.has('page_token')
+    ? { metrics: [{ id: 'B', is_default: true }, a, { id: 'D' }] }
+    : { metrics: [{ id: 'B', is_default: false }, a, { ...a, is_default: true }, { id: 'C' }], next_page_token: 'next' });
   const inventory = await listMetricsInventory(session, 'definition');
   assert.equal(inventory.truncated, true);
-  assert.deepEqual(inventory.metrics, [{ id: 'B' }]);
+  assert.deepEqual(inventory.metrics, [{ id: 'C' }, { id: 'D' }]);
+  const bounded = await listMetricsInventory(session, 'definition', { maxItems: 2 });
+  assert.deepEqual(bounded.metrics, [{ id: 'B', is_default: false }]);
+  assert.match(bounded.diagnostic?.message ?? '', /item limit/);
 });
 
 test('an invalid list flag fails before selection even when another row advertises a default', async () => {
