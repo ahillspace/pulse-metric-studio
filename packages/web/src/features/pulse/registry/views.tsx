@@ -483,32 +483,37 @@ function metricLabelKey(text: string): string {
 }
 
 // Index the whole inventory so even a single selected or visible sibling stays identifiable.
-export function siblingMetricLabels(metrics: PulseRegistryMetric[]) {
-  const byName = new Map<string, PulseRegistryMetric[]>();
-  for (const metric of metrics) {
-    const key = JSON.stringify([metric.definitionId, metricLabelKey(metric.name)]);
-    const siblings = byName.get(key);
-    if (siblings) siblings.push(metric);
-    else byName.set(key, [metric]);
-  }
+export function siblingMetricLabels(
+  definitions: DefinitionNode[],
+  metrics: ReadonlyMap<string, PulseRegistryMetric>,
+) {
   const labels = new Map<string, { row: string; review: string }>();
-  for (const siblings of byName.values()) {
-    if (siblings.length < 2) continue;
-    const counts = new Map<string, number>();
-    for (const metric of siblings) {
-      const scope = dimensionalFilterSummary(metric.filters ?? []);
-      const row = [metric.name, scope].filter(Boolean).join(" - ");
-      const review = [metric.name, metric.timeframeLabel, scope].filter(Boolean).join(" - ");
-      labels.set(metric.metricId, { row, review });
-      const key = metricLabelKey(review);
-      counts.set(key, (counts.get(key) ?? 0) + 1);
+  for (const definition of definitions) {
+    if (definition.metrics.length < 2) continue;
+    const nameCounts = new Map<string, number>();
+    for (const { metricId } of definition.metrics) {
+      const key = metricLabelKey(metrics.get(metricId)!.name);
+      nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
     }
-    // A shortened filter list or an unsupported filter can still leave a tie.
-    for (const { metricId } of siblings) {
-      const label = labels.get(metricId)!;
-      if (counts.get(metricLabelKey(label.review))! > 1) {
-        label.row += ` - ID ${metricId}`;
-        label.review += ` - ID ${metricId}`;
+    // A generated label can match a literal name or an unnamed metric's fallback.
+    const reviewCounts = new Map<string, number>();
+    const candidates = definition.metrics.map(({ metricId, name }) => {
+      const metric = metrics.get(metricId)!;
+      const enrich = nameCounts.get(metricLabelKey(metric.name))! > 1;
+      const scope = enrich ? dimensionalFilterSummary(metric.filters ?? []) : "";
+      const row = [metric.name, scope].filter(Boolean).join(" - ");
+      const review = enrich
+        ? [metric.name, metric.timeframeLabel, scope].filter(Boolean).join(" - ")
+        : reviewedMetricLabel(metricId, metrics, name || definition.name);
+      const key = metricLabelKey(review);
+      reviewCounts.set(key, (reviewCounts.get(key) ?? 0) + 1);
+      return { metricId, row, review, key, enrich };
+    });
+    for (const { metricId, row, review, key, enrich } of candidates) {
+      if (reviewCounts.get(key)! > 1) {
+        labels.set(metricId, { row: `${row} - ID ${metricId}`, review: `${review} - ID ${metricId}` });
+      } else if (enrich) {
+        labels.set(metricId, { row, review });
       }
     }
   }

@@ -459,6 +459,44 @@ test("Manager distinguishes filtered siblings when selecting and reviewing just 
     "the reviewed metric remains identifiable when its filter summary is no longer available");
 });
 
+test("Manager distinguishes a generated review label from a literal metric name across selections", async (t) => {
+  const fixture = await setup(t, "literal-deletion");
+  const source = inventory();
+  const definition = source.definitions[0];
+  const base = definition.metrics[0];
+  definition.metrics = [
+    { ...base, metricId: "month", name: "Sales" },
+    { ...base, metricId: "year", name: "Sales", timeframeLabel: "Year to date" },
+    { ...base, metricId: "literal", name: "Sales - Month to date", timeframeLabel: "Quarter to date" },
+  ];
+  useRegistry.setState({ inventory: source, followState: null, loading: false });
+  t.mock.method(pulseApi, "previewDelete", async (input: Parameters<typeof pulseApi.previewDelete>[0]) => ({
+    ...input, previewFingerprint: "literal-plan", warnings: [],
+    targets: input.metricIds.map(id => ({
+      kind: "metric", id, name: definition.metrics.find(metric => metric.metricId === id)!.name,
+      definitionId: definition.definitionId, inventoryComplete: true, affectedMetricIds: [id],
+    })),
+  }));
+  const renderer = await fixture.mount();
+  const button = (text: string) => renderer.root.find(node => node.type === "button" && node.children.includes(text));
+  act(() => button("Expand all").props.onClick());
+  const labels = (className: string) => renderer.root.findAllByProps({ className }).map(node => node.children.join(""));
+  assert.deepEqual(labels("pulse-metric-name"), ["Sales - ID month", "Sales", "Sales - Month to date - ID literal"]);
+  const check = (label: string) => renderer.root.findByProps({ "aria-label": `Select ${label}` }).props.onChange({ target: { checked: true } });
+  for (const ids of [["month"], ["literal"], ["literal", "month"]]) {
+    if (ids.includes("month")) act(() => check("Sales - ID month - Month to date"));
+    if (ids.includes("literal")) act(() => check("Sales - Month to date - ID literal - Quarter to date"));
+    await act(async () => { button("Delete selected").props.onClick(); });
+    const plan = useRegistry.getState().deletePlan!;
+    assert.deepEqual(plan.metricIds, ids);
+    assert.deepEqual(plan.definitionIds, []);
+    assert.equal(plan.previewFingerprint, "literal-plan");
+    assert.deepEqual(labels("pulse-deletion-name"), ids.map(id => `Sales - Month to date - ID ${id}`));
+    act(() => button("Cancel").props.onClick());
+    act(() => button("Clear").props.onClick());
+  }
+});
+
 test("sibling selection distinguishes values whose spaces collapse in the rendered row", async (t) => {
   const fixture = await setup(t, "city-variants");
   const source = inventory();

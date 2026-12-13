@@ -125,10 +125,13 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
     () => flattenMetrics(existing?.definitions ?? []),
     [existing],
   );
-  const siblingLabels = useMemo(() => siblingMetricLabels(allMetrics), [allMetrics]);
   const metricById = useMemo(
     () => new Map(allMetrics.map((metric) => [metric.metricId, metric])),
     [allMetrics],
+  );
+  const siblingLabels = useMemo(
+    () => siblingMetricLabels(existing?.definitions ?? [], metricById),
+    [existing, metricById],
   );
   const previewInInventory = preview.metric &&
     metricById.get(preview.metric.metricId)?.definitionId === preview.metric.definitionId;

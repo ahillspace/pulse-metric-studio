@@ -186,6 +186,26 @@ test("deletion review wraps long names so their distinguishing suffixes stay vis
   assert.match(name, /overflow-wrap:\s*anywhere;/);
 });
 
+test("review distinguishes a fallback and a literal name without labeling another definition's metric", (t) => {
+  const render = reviewFixture(t);
+  const definitions = useRegistry.getState().inventory!.definitions;
+  const [sales, other] = definitions;
+  sales.name = "Sales";
+  sales.metrics[0].name = sales.metrics[0].metricId;
+  sales.metrics[1].name = "Sales - Month to date";
+  other.metrics[0].name = "Sales - Month to date";
+  const html = render(definitions.map(({ definitionId, name, metrics }) => ({
+    kind: "definition", id: definitionId, definitionId, name,
+    inventoryComplete: true, affectedMetricIds: metrics.map(metric => metric.metricId),
+    affectedMetrics: metrics.map(metric => ({ id: metric.metricId, name: metric.name, followerCount: 1 })),
+  })));
+  assert.deepEqual([...html.matchAll(/<span class="pulse-deletion-name">([^<]+)<\/span>/g)].map(match => match[1]), [
+    "Sales - Month to date - ID cached-month",
+    "Sales - Month to date - ID cached-region",
+    "Sales - Month to date",
+  ]);
+});
+
 test("named definition children retain exact identities when their filter summaries collide", (t) => {
   const render = reviewFixture(t);
   const definition = useRegistry.getState().inventory!.definitions[0];
