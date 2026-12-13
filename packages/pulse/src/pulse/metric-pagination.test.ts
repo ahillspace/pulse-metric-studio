@@ -3,7 +3,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { clearSession, setSession, type TableauSession } from '@pulse-metric-studio/core';
 import { listMetricsForDefinition, listMetricsInventory } from './pulse-client.js';
 import { clearInventoryCache } from '../application/inventory.js';
-import { getPulseInventorySnapshot, loadPulseInventory } from '../application/inventory-snapshots.js';
+import { getInventorySourceFacts, getPulseInventorySnapshot, loadPulseInventory, patchPulseInventory } from '../application/inventory-snapshots.js';
 import { PulseDeletionService } from '../application/deletion.js';
 
 const originalFetch = globalThis.fetch;
@@ -47,6 +47,65 @@ test('a missing advertised metric page is retained as partial deletion authority
   assert.equal(plan.targets[0]!.inventoryComplete, false);
   assert.deepEqual(plan.targets[0]!.affectedMetricIds, ['metric-a']);
   assert.equal(reviewReads, 0);
+});
+
+async function loadInventoryWithDuplicateOwners() {
+  const context = { connectionId: 'connection', serverUrl: session.serverUrl, siteId: session.siteId, datasourceLuid: 'datasource' };
+  globalThis.fetch = async (input) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/definitions')) return Response.json({
+      definitions: ['first', 'second', 'other'].map(id => ({ metadata: { id }, specification: { datasource: { id: 'datasource' } } })),
+    });
+    const definitionId = path.match(/definitions\/(\w+)\/metrics$/)?.[1];
+    assert.ok(definitionId);
+    const metric = { definition_id: definitionId, specification: { filters: [] }, is_default: false };
+    return Response.json({ metrics: [
+      { ...metric, id: `variant-${definitionId}` },
+      ...(definitionId === 'other' ? [] : [{ ...metric, id: 'duplicate', is_default: definitionId === 'second' }]),
+    ] });
+  };
+  return { context, inventory: await loadPulseInventory(session, 'datasource') };
+}
+
+test('a metric listed under different definitions cannot authorize individual deletion', async () => {
+  const { context, inventory: { snapshotId, definitions, failures } } = await loadInventoryWithDuplicateOwners();
+  const service = new PulseDeletionService();
+  const request = { context, snapshotId, definitionIds: [], metricIds: ['duplicate'], allowIncompleteInventory: true };
+  await assert.rejects(service.preview(request), { code: 'delete_selection_unavailable' });
+  assert.deepEqual(definitions.map(node => node.inventoryStatus), ['partial', 'partial', 'complete']);
+  assert.deepEqual(failures.map(row => [row.definitionId, row.metricId]), [['first', 'duplicate'], ['second', 'duplicate']]);
+  const { facts } = getInventorySourceFacts(session, snapshotId, ['duplicate', 'variant-first']);
+  assert.deepEqual([...facts.keys()], ['variant-first']);
+  const sibling = await service.preview({ ...request, metricIds: ['variant-first'], allowIncompleteInventory: false });
+  assert.equal(sibling.targets[0]!.kind, 'metric');
+  const group = await service.preview({ ...request, definitionIds: ['first'], metricIds: ['variant-first'] });
+  assert.equal(group.targets.length, 1);
+  assert.equal(group.targets[0]!.inventoryComplete, false);
+  assert.deepEqual(group.targets[0]!.affectedMetricIds, ['variant-first']);
+  const other = await service.preview({ ...request, definitionIds: ['other'], metricIds: [], allowIncompleteInventory: false });
+  assert.equal(other.targets[0]!.inventoryComplete, true);
+});
+
+test('a local upsert cannot introduce or restore a conflicting metric ID', async () => {
+  const { context, inventory } = await loadInventoryWithDuplicateOwners();
+  const variant = inventory.definitions[0]!.metrics[0]!;
+  const patch = patchPulseInventory(session, context, inventory.snapshotId, {
+    upserts: [
+      { definitionId: 'second', metric: variant },
+      { definitionId: 'first', metric: { ...variant, metricId: 'duplicate' } },
+      { definitionId: 'first', metric: { ...variant, metricId: 'new' } },
+    ],
+    removedMetricIds: [], removedDefinitionIds: [],
+  })!;
+  assert.deepEqual(patch.upserts.map(row => row.metric.metricId), ['new']);
+  const { facts } = getInventorySourceFacts(session, patch.snapshotId, ['duplicate', variant.metricId, 'new']);
+  assert.deepEqual([...facts.keys()], ['new']);
+  assert.deepEqual(patch.inventory, getPulseInventorySnapshot(session, context, patch.snapshotId));
+  for (const id of ['duplicate', variant.metricId]) {
+    await assert.rejects(new PulseDeletionService().preview({
+      context, snapshotId: patch.snapshotId, definitionIds: [], metricIds: [id], allowIncompleteInventory: true,
+    }), { code: 'delete_selection_unavailable' });
+  }
 });
 
 for (const scenario of ['failure', 'repeat', 'malformed', 'page-limit', 'item-limit'] as const) {

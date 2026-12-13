@@ -47,6 +47,36 @@ function retain(session: TableauSession, snapshot: InventorySnapshot): PulseInve
   }
   return structuredClone(snapshot.inventory);
 }
+// Deletion and source facts use metric IDs alone. No definition can claim a shared ID.
+function omitAmbiguousMetrics(inventory: PulseInventoryResponse, facts: Map<string, InventorySourceFact>, changes?: Changes): void {
+  const ownerById = new Map<string, string>();
+  const ambiguous = new Set<string>();
+  function claim(metricId: string, definitionId: string): void {
+    const owner = ownerById.get(metricId);
+    if (owner !== undefined && owner !== definitionId) ambiguous.add(metricId);
+    ownerById.set(metricId, definitionId);
+  }
+  // A patch cannot resolve competing claims omitted from the same inventory view.
+  for (const { metricId, definitionId } of inventory.failures) if (metricId) claim(metricId, definitionId);
+  const alreadyReported = new Set(ambiguous);
+  for (const { definitionId, metrics } of inventory.definitions) {
+    for (const { metricId } of metrics) claim(metricId, definitionId);
+  }
+  if (!ambiguous.size) return;
+  for (const metricId of ambiguous) facts.delete(metricId);
+  for (const definition of inventory.definitions) {
+    definition.metrics = definition.metrics.filter(({ metricId }) => {
+      if (!ambiguous.has(metricId)) return true;
+      definition.inventoryStatus = 'partial';
+      if (!alreadyReported.has(metricId)) inventory.failures.push({
+        definitionId: definition.definitionId, metricId, stage: 'parse_metric',
+        diagnostic: { message: 'Pulse returned the same metric ID under multiple definitions.' },
+      });
+      return false;
+    });
+  }
+  if (changes) changes.upserts = changes.upserts.filter(({ metric }) => !ambiguous.has(metric.metricId));
+}
 function apply(inventory: PulseInventoryResponse, changes: Changes): void {
   inventory.definitions = inventory.definitions.filter(definition => !changes.removedDefinitionIds.includes(definition.definitionId));
   for (const definition of inventory.definitions) {
@@ -79,6 +109,7 @@ export async function loadPulseInventory(session: TableauSession, datasourceLuid
   if (generation !== state.readGeneration && state.latest) return structuredClone(state.latest.inventory);
   const inventory: PulseInventoryResponse = { ...result, lifetimeId: state.lifetimeId, snapshotId: randomUUID(), viewId: randomUUID(), revision: ++state.revision };
   for (const entry of state.journal) if (entry.sequence > startedSequence) apply(inventory, entry.changes);
+  omitAmbiguousMetrics(inventory, facts);
   // Merge original acquisition facts for local rows that a pending refresh could not yet list.
   for (const [id, fact] of state.latest?.facts ?? []) if (!facts.has(id) && inventory.definitions.some(definition => definition.metrics.some(metric => metric.metricId === id))) facts.set(id, structuredClone(fact));
   const snapshot = { owner: structuredClone(owner), sessionContext, userId, inventory, facts };
@@ -147,6 +178,7 @@ export function patchPulseInventory(session: TableauSession, owner: PulseDraftCo
     const source = [...base.facts.values()].find(fact => fact.definition.metadata?.id === upsert.definitionId);
     if (source && inventory.definitions.some(definition => definition.definitionId === upsert.definitionId)) facts.set(upsert.metric.metricId, { definition: structuredClone(source.definition), metric: { id: upsert.metric.metricId, definition_id: upsert.definitionId, specification: structuredClone(upsert.metric.specification), ...(upsert.metric.isDefault === null ? {} : { is_default: upsert.metric.isDefault }) }, acquiredAt: source.acquiredAt });
   }
+  if (changes.upserts.length) omitAmbiguousMetrics(inventory, facts, changes);
   inventory.snapshotId = randomUUID(); inventory.revision = ++state.revision;
   inventory.viewId ??= randomUUID();
   const sequence = ++state.sequence;
