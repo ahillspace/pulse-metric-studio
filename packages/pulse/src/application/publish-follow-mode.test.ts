@@ -646,7 +646,8 @@ test('pending review identity survives lost acknowledgements, is observable duri
     assert.deepEqual((await run.app.inject(endpoint)).json().attempt.request, run.request);
     assert.equal(prepared.json().attempt.state, 'prepared');
     assert.equal(run.calls.writes, 0);
-    run.beforeCatalog(async () => { started(); await barrier; });
+    let catalogReads = 0;
+    run.beforeCatalog(async () => { catalogReads++; started(); await barrier; });
     const submission = run.publish().then(reply => reply);
     await preparing;
     assert.equal((await run.app.inject(`/api/pulse/receipts/${run.request.commandId}`)).statusCode, 404);
@@ -657,11 +658,13 @@ test('pending review identity survives lost acknowledgements, is observable duri
     assert.equal(duplicate.json().job.id, attempt.jobId);
     const changed = await run.app.inject({ method: 'POST', url: `/api/pulse/drafts/${run.draft.id}/publish`, payload: { ...run.request, expectedRevision: 42 } });
     assert.equal(changed.statusCode, 409);
+    assert.equal(changed.json().code, 'publish_command_conflict');
     const competing = await run.app.inject({ method: 'POST', url: endpoint, payload: { ...run.request, commandId: crypto.randomUUID() } });
     assert.equal(competing.statusCode, 409);
     assert.equal((await run.app.inject({ method: 'POST', url: `${endpoint}/${run.request.commandId}/abandon`, payload: run.request })).json().attempt.state, 'preparing');
     release();
     const receipt = (await submission).json();
+    assert.equal(catalogReads, 1, 'a retry shares the first admission decision');
     assert.equal(receipt.createdCount, 1);
     assert.equal((await run.app.inject(`/api/pulse/jobs/${attempt.jobId}`)).statusCode, 404);
     closeDb();
@@ -675,6 +678,31 @@ test('pending review identity survives lost acknowledgements, is observable duri
     assert.deepEqual((await run.publish()).json(), receipt);
     assert.equal(run.calls.writes, 1);
   } finally { release(); await run.app.close(); }
+});
+
+test('a stale publication is rejected before a write and releases the draft for a new review', async () => {
+  const run = await fixture('none');
+  const url = `/api/pulse/drafts/${run.draft.id}`;
+  try {
+    const saved = await run.app.inject({ method: 'PUT', url, payload: { expectedRevision: run.draft.revision, document: run.draft.document } });
+    assert.equal(saved.statusCode, 200, saved.body);
+    const rejected = await run.publish();
+    assert.equal(rejected.statusCode, 409, rejected.body);
+    assert.equal(rejected.json().code, 'draft_revision_conflict');
+    const attempt = (await run.app.inject(`${url}/publication-attempt/${run.request.commandId}`)).json().attempt;
+    assert.equal(attempt.state, 'rejected');
+    assert.deepEqual(attempt.request, run.request);
+    assert.equal(run.calls.writes, 0);
+
+    const expectedRevision = saved.json().revision;
+    const preview = await run.app.inject({ method: 'POST', url: `${url}/publish-preview`, payload: { expectedRevision } });
+    assert.equal(preview.statusCode, 200, preview.body);
+    const request = { commandId: crypto.randomUUID(), expectedRevision, previewFingerprint: preview.json().previewFingerprint };
+    const published = await run.app.inject({ method: 'POST', url: `${url}/publish`, payload: request });
+    assert.equal(published.statusCode, 200, published.body);
+    assert.equal(published.json().id, request.commandId);
+    assert.equal(run.calls.writes, 1);
+  } finally { await run.app.close(); }
 });
 
 test('abandon before a delayed submission prevents execution of the original command', async () => {
