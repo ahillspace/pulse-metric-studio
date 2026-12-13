@@ -68,6 +68,28 @@ test('ambiguous follower types cannot identify a subscription for deletion', asy
   assert.deepEqual(deletes, ['/api/-/pulse/subscriptions/known']);
 });
 
+test('multiple follower shapes cannot override contradictory type evidence or block a valid peer', async () => {
+  const rows = [
+    { id: 'both', follower: { id: 'recipient-a', type: 'USER' }, group: { id: 'recipient-a' } },
+    { id: 'valid', follower: { user_id: 'recipient-b' } },
+    { id: 'two-types', follower: { user_id: 'recipient-c', group_id: 'recipient-c' } },
+  ];
+  const deletes: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    if (init?.method === 'DELETE') {
+      deletes.push(new URL(String(input)).pathname);
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({ subscriptions: rows });
+  };
+  const removed = await unfollowTargets(session, { operations });
+  assert.deepEqual(deletes, ['/api/-/pulse/subscriptions/valid']);
+  assert.deepEqual(removed.map(row => row.status), ['failed', 'unfollowed', 'failed']);
+  globalThis.fetch = async (_input, init) => Response.json({ subscriptions: init?.method === 'POST' ? rows : [] });
+  const added = await followTargets(session, { operations });
+  assert.deepEqual(added.map(row => row.status), ['unknown', 'followed', 'unknown']);
+});
+
 test('unfollow leaves ambiguous follower IDs untouched and handles unrelated recipients', async () => {
   const deletes: string[] = [];
   globalThis.fetch = async (input, init) => {

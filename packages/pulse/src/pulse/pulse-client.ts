@@ -929,42 +929,7 @@ function subscriptionLeaf(value: unknown, label: string): unknown[] | PulseContr
 function normalizeSubscriptionRecord(record: unknown, index: number, expectedMetricId?: string): SubscriptionRecord {
   if (!isRecord(record)) throw unsupportedContract(`subscription record ${index}`, record);
   const nestedSubscription = isRecord(record.subscription) ? record.subscription : undefined;
-  const follower = firstRecord(
-    record.follower,
-    nestedSubscription?.follower,
-    record.subscriber,
-    record.subject,
-    record.user,
-    record.group,
-    hasDirectFollowerIdentity(record) ? record : undefined,
-  );
-  if (!follower) throw unsupportedContract(`subscription follower ${index}`, record);
-
-  const nestedUser = isRecord(follower.user) ? follower.user : undefined;
-  const nestedGroup = isRecord(follower.group) ? follower.group : undefined;
-  const userId = stringValue(follower.user_id ?? follower.userId ?? nestedUser?.id ?? nestedUser?.luid);
-  const groupId = stringValue(follower.group_id ?? follower.groupId ?? nestedGroup?.id ?? nestedGroup?.luid);
-  if (userId && groupId) throw unsupportedContract(`subscription follower ${index} has conflicting identities`, record);
-  const genericId = stringValue(follower.follower_id ?? follower.followerId ?? follower.id ?? follower.luid);
-  const id = groupId || userId || genericId;
-  if (!id) throw unsupportedContract(`subscription follower ${index}`, record);
-
-  // Only unanimous, recognized evidence can authorize a match. Keep the ID for partial results.
-  const types = new Set([follower.type, follower.subjectType, follower.kind]
-    .filter(value => value !== undefined)
-    .map(value => stringValue(value).toUpperCase()));
-  if (groupId || record.group === follower) types.add('GROUP');
-  if (userId || record.user === follower) types.add('USER');
-  const [kind] = types;
-  const type: PulseFollowerType = types.size === 1 && (kind === 'USER' || kind === 'GROUP') ? kind : 'UNKNOWN';
-
-  const name = stringValue(
-    follower.name
-    ?? follower.fullName
-    ?? nestedUser?.name
-    ?? nestedUser?.fullName
-    ?? nestedGroup?.name,
-  );
+  const follower = subscriptionFollower(record, nestedSubscription, index);
   const subscriptionId = stringValue(
     record.id
     ?? record.subscription_id
@@ -980,8 +945,51 @@ function normalizeSubscriptionRecord(record: unknown, index: number, expectedMet
   return {
     ...(subscriptionId ? { id: subscriptionId } : {}),
     ...(metricId ? { metricId } : {}),
-    follower: { id, type, ...(name ? { name } : {}) },
+    follower,
   };
+}
+
+// Read every supported representation before granting a user or group match.
+// An ambiguous type still identifies the affected recipient when the IDs agree.
+function subscriptionFollower(
+  record: Record<string, unknown>,
+  subscription: Record<string, unknown> | undefined,
+  index: number,
+): SubscriptionRecord['follower'] {
+  const types = new Set<string>();
+  const ids = new Set<string>();
+  let name = '';
+  const addIds = (type: PulseFollowerType | undefined, ...values: unknown[]) => {
+    for (const value of values) {
+      if (value === undefined) continue;
+      ids.add(stringValue(value));
+      if (type) types.add(type);
+    }
+  };
+  for (const follower of [
+    record.follower, subscription?.follower, record.subscriber, record.subject, record.user, record.group,
+    hasDirectFollowerIdentity(record) ? record : undefined,
+  ]) {
+    if (!isRecord(follower)) continue;
+    const user = firstRecord(follower.user);
+    const group = firstRecord(follower.group);
+    addIds('USER', follower.user_id, follower.userId, user?.id, user?.luid);
+    addIds('GROUP', follower.group_id, follower.groupId, group?.id, group?.luid);
+    addIds(undefined, follower.follower_id, follower.followerId);
+    // The outer id belongs to the subscription itself.
+    if (follower !== record) addIds(undefined, follower.id, follower.luid);
+    if (follower === record.user) types.add('USER');
+    if (follower === record.group) types.add('GROUP');
+    for (const value of [follower.type, follower.subjectType, follower.kind]) {
+      if (value !== undefined) types.add(stringValue(value).toUpperCase());
+    }
+    name ||= stringValue(follower.name ?? follower.fullName ?? user?.name ?? user?.fullName ?? group?.name);
+  }
+  const [id] = ids;
+  if (!id || ids.size !== 1) throw unsupportedContract(`subscription follower ${index}`, record);
+  const [kind] = types;
+  const type = types.size === 1 && (kind === 'USER' || kind === 'GROUP') ? kind : 'UNKNOWN';
+  return { id, type, ...(name ? { name } : {}) };
 }
 
 function firstRecord(...values: unknown[]): Record<string, unknown> | undefined {
