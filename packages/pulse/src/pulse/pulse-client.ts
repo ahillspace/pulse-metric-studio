@@ -178,8 +178,8 @@ export async function listMetricsInventory(
         || !isDeepStrictEqual(inventorySpecifications(previous), inventorySpecifications(record)));
       if (conflict === 'metric' || duplicateConflict) {
         const before = conflictingMetricIds.size;
-        if (!pageFailure || previous) conflictingMetricIds.add(id);
-        if (alias && (!pageFailure || metrics.has(alias))) conflictingMetricIds.add(alias);
+        conflictingMetricIds.add(id);
+        if (alias) conflictingMetricIds.add(alias);
         if (conflictingMetricIds.size !== before) progressed = true;
       }
       if (previous || pageFailure) continue;

@@ -192,8 +192,8 @@ test('a pending refresh retains a variant claim even when the refresh omits its 
   }), { code: 'delete_selection_unavailable' });
 });
 
-test('a conflicting metadata ID cannot become a deletion target under another definition', async () => {
-  mockDefinitionLists(id => Response.json({ metrics: [{
+for (const malformed of [false, true]) test(`a disputed alias blocks deletion across definitions with preceding malformed row: ${malformed}`, async () => {
+  mockDefinitionLists(id => Response.json({ metrics: [...(malformed && id === 'second' ? [null] : []), {
     id, definition_id: id, specification: { filters: [] }, is_default: false,
     ...(id === 'second' ? { metadata: { id: 'first' } } : {}),
   }] }), ['first', 'second']);
@@ -247,7 +247,7 @@ for (const [cause, firstRow, diagnostic] of [
       });
     const result = await listMetricsInventory(session, 'first', { maxItems: cause === 'item limit' ? 3 : 10 });
     assert.deepEqual(result.metrics, [{ id: 'safe' }]);
-    assert.deepEqual(result.conflictingMetricIds, ['A', 'B']);
+    assert.deepEqual(result.conflictingMetricIds, ['A', 'other', 'B']);
     assert.match(result.diagnostic!.message, diagnostic);
     assert.equal(reads, 2);
   });
