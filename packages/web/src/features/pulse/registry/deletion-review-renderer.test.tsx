@@ -193,6 +193,7 @@ test("review distinguishes a fallback and a literal name without labeling anothe
   sales.name = "Sales";
   sales.metrics[0].name = sales.metrics[0].metricId;
   sales.metrics[1].name = "Sales - Month to date";
+  sales.metrics.push({ ...sales.metrics[1], metricId: "literal-id", name: "Sales - Month to date - ID cached-month" });
   other.metrics[0].name = "Sales - Month to date";
   const html = render(definitions.map(({ definitionId, name, metrics }) => ({
     kind: "definition", id: definitionId, definitionId, name,
@@ -202,6 +203,7 @@ test("review distinguishes a fallback and a literal name without labeling anothe
   assert.deepEqual([...html.matchAll(/<span class="pulse-deletion-name">([^<]+)<\/span>/g)].map(match => match[1]), [
     "Sales - Month to date - ID cached-month",
     "Sales - Month to date - ID cached-region",
+    "Sales - Month to date - ID cached-month - ID literal-id",
     "Sales - Month to date",
   ]);
 });

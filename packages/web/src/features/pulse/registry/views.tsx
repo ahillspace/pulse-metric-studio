@@ -63,7 +63,7 @@ export function MetricRow({
       <input
         className="metric-source-checkbox"
         type="checkbox"
-        aria-label={`Select ${label} - ${variant.timeframeLabel}`}
+        aria-label={metricSelectionLabel(label, variant.timeframeLabel)}
         checked={selected}
         onChange={(event) => onSelectionChange(event.target.checked)}
       />
@@ -482,12 +482,19 @@ function metricLabelKey(text: string): string {
   return text.replace(/[ \t\r\n]+/g, " ").trim();
 }
 
+function metricSelectionLabel(row: string, timeframe: string): string {
+  return `Select ${row} - ${timeframe}`;
+}
+
+type MetricLabels = { row: string; review: string };
+
 // Index the whole inventory so even a single selected or visible sibling stays identifiable.
 export function siblingMetricLabels(
   definitions: DefinitionNode[],
   metrics: ReadonlyMap<string, PulseRegistryMetric>,
 ) {
-  const labels = new Map<string, { row: string; review: string }>();
+  type Candidate = { metric: PulseRegistryMetric; label: MetricLabels };
+  const labels = new Map<string, MetricLabels>();
   for (const definition of definitions) {
     if (definition.metrics.length < 2) continue;
     const nameCounts = new Map<string, number>();
@@ -495,9 +502,21 @@ export function siblingMetricLabels(
       const key = metricLabelKey(metrics.get(metricId)!.name);
       nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
     }
-    // A generated label can match a literal name or an unnamed metric's fallback.
-    const reviewCounts = new Map<string, number>();
-    const candidates = definition.metrics.map(({ metricId, name }) => {
+
+    const seen = new Map<string, Candidate>();
+    const ties = new Set<Candidate>();
+    const checkLabels = (candidate: Candidate) => {
+      const { metric, label } = candidate;
+      const selection = metricSelectionLabel(label.row, metric.timeframeLabel);
+      for (const key of [`row:${metricLabelKey(selection)}`, `review:${metricLabelKey(label.review)}`]) {
+        const previous = seen.get(key);
+        if (previous) {
+          ties.add(previous);
+          ties.add(candidate);
+        } else seen.set(key, candidate);
+      }
+    };
+    for (const { metricId, name } of definition.metrics) {
       const metric = metrics.get(metricId)!;
       const enrich = nameCounts.get(metricLabelKey(metric.name))! > 1;
       const scope = enrich ? dimensionalFilterSummary(metric.filters ?? []) : "";
@@ -505,16 +524,19 @@ export function siblingMetricLabels(
       const review = enrich
         ? [metric.name, metric.timeframeLabel, scope].filter(Boolean).join(" - ")
         : reviewedMetricLabel(metricId, metrics, name || definition.name);
-      const key = metricLabelKey(review);
-      reviewCounts.set(key, (reviewCounts.get(key) ?? 0) + 1);
-      return { metricId, row, review, key, enrich };
-    });
-    for (const { metricId, row, review, key, enrich } of candidates) {
-      if (reviewCounts.get(key)! > 1) {
-        labels.set(metricId, { row: `${row} - ID ${metricId}`, review: `${review} - ID ${metricId}` });
-      } else if (enrich) {
-        labels.set(metricId, { row, review });
-      }
+      const label = { row, review };
+      if (enrich) labels.set(metricId, label);
+      checkLabels({ metric, label });
+    }
+
+    // A literal name may even include another label's ID suffix. The set visits each tie once.
+    for (const candidate of ties) {
+      const { metric, label } = candidate;
+      const suffix = ` - ID ${metric.metricId}`;
+      label.row += suffix;
+      label.review += suffix;
+      labels.set(metric.metricId, label);
+      checkLabels(candidate);
     }
   }
   return labels;

@@ -497,6 +497,30 @@ test("Manager distinguishes a generated review label from a literal metric name 
   }
 });
 
+test("Manager distinguishes identical selection labels even when their review text differs", async (t) => {
+  const fixture = await setup(t, "literal-scope");
+  const source = inventory();
+  const definition = source.definitions[0];
+  const scoped = {
+    ...definition.metrics[0], isScoped: true, scopedState: "filtered" as const,
+    filters: [{ field: "Region", operator: "OPERATOR_EQUAL", categorical_values: [{ string_value: "West" }] }],
+  };
+  definition.metrics = [
+    { ...scoped, metricId: "month", name: "Sales" },
+    { ...scoped, metricId: "year", name: "Sales", timeframeLabel: "Year to date" },
+    { ...scoped, metricId: "literal", name: "Sales - Region: West" },
+  ];
+  useRegistry.setState({ inventory: source, followState: null, loading: false });
+  const renderer = await fixture.mount();
+  act(() => renderer.root.findByProps({ className: "pulse-expand-button" }).props.onClick());
+  const choices = renderer.root.findAll(node => node.type === "input" && node.props["aria-label"]?.startsWith("Select Sales"));
+  assert.deepEqual(choices.map(node => node.props["aria-label"]), [
+    "Select Sales - Region: West - ID month - Month to date",
+    "Select Sales - Region: West - Year to date",
+    "Select Sales - Region: West - ID literal - Month to date",
+  ]);
+});
+
 test("sibling selection distinguishes values whose spaces collapse in the rendered row", async (t) => {
   const fixture = await setup(t, "city-variants");
   const source = inventory();
