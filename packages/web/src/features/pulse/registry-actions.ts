@@ -264,22 +264,26 @@ export function summarizeRegistryTargets(items: RegistryActionItem[]) {
       summary.notAttempted = (summary.notAttempted ?? 0) + 1;
   }
   const summaries = [...byTarget.values()];
+  // The results views collapse whitespace. Keep the original name for display.
+  const labelKey = (label: string) => label.normalize().replace(/\s+/g, " ").trim();
   const names = new Map<string, number>();
   const kinds = new Map<string, number>();
   for (const summary of summaries) {
-    names.set(summary.targetLabel, (names.get(summary.targetLabel) ?? 0) + 1);
-    const key = `${summary.targetKind}\u0000${summary.targetLabel}`;
+    const name = labelKey(summary.targetLabel);
+    names.set(name, (names.get(name) ?? 0) + 1);
+    const key = `${summary.targetKind}\u0000${name}`;
     kinds.set(key, (kinds.get(key) ?? 0) + 1);
   }
   for (const summary of summaries) {
-    if ((names.get(summary.targetLabel) ?? 0) < 2) continue;
-    const repeatedKind = (kinds.get(`${summary.targetKind}\u0000${summary.targetLabel}`) ?? 0) > 1;
+    const name = labelKey(summary.targetLabel);
+    if ((names.get(name) ?? 0) < 2) continue;
+    const repeatedKind = (kinds.get(`${summary.targetKind}\u0000${name}`) ?? 0) > 1;
     const typed = `${summary.targetKind === "GROUP" ? "Group" : "User"} ${summary.targetLabel}`;
     const identified = `${typed} (${summary.targetId})`;
     // A literal directory name can already include the type or even the ID suffix.
-    let label = repeatedKind || names.has(typed) ? identified : typed;
-    for (let n = 2; names.has(label); n++) label = `${identified} [${n}]`;
-    names.set(label, 1);
+    let label = repeatedKind || names.has(labelKey(typed)) ? identified : typed;
+    for (let n = 2; names.has(labelKey(label)); n++) label = `${identified} [${n}]`;
+    names.set(labelKey(label), 1);
     summary.targetLabel = label;
   }
   return {

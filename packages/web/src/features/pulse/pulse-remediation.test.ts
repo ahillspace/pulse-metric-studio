@@ -202,23 +202,25 @@ test('same-named users retain distinct result identities', () => {
   assert.ok(summaries.every(summary => summary.total === 1));
 });
 
-test('literal recipient names cannot duplicate labels generated for other recipients', () => {
+for (const whitespace of [' ', '  ']) test(`recipient labels avoid literal name collisions with ${whitespace.length} spaces`, () => {
   const recipients = [
-    ['USER', 'user', 'Sales'],
-    ['GROUP', 'team', 'Sales'],
-    ['GROUP', 'other', 'Group Sales'],
-    ['GROUP', 'third', 'Group Sales (team)'],
+    ['USER', 'one', 'North Sales'],
+    ['USER', 'two', `North${whitespace}Sales`],
+    ['GROUP', 'team', 'North Sales'],
+    ['GROUP', 'other', `Group${whitespace}North Sales`],
+    ['GROUP', 'third', `Group North${whitespace}Sales (team)`],
   ] as const;
-  const items: RegistryActionItem[] = recipients.map(([kind, id, name]) => ({
-    key: id, metricId: 'metric', metricLabel: 'Metric', targetId: id,
-    targetKind: kind, targetLabel: name, status: 'failed',
+  const items: RegistryActionItem[] = recipients.map(([targetKind, targetId, targetLabel]) => ({
+    key: targetId, metricId: 'metric', metricLabel: 'Metric', targetKind, targetId, targetLabel, status: 'failed',
   }));
   const { summaries, labelFor } = summarizeRegistryTargets(items);
   const labels = items.map(labelFor);
-  assert.equal(new Set(labels).size, items.length);
+  assert.equal(new Set(labels.map(label => label!.replace(/\s+/g, ' '))).size, items.length);
   assert.deepEqual(labels, summaries.map(summary => summary.targetLabel));
-  assert.match(labels[1]!, /Group Sales.*team/);
-  assert.deepEqual(labels.slice(2), ['Group Sales', 'Group Sales (team)']);
+  assert.equal(labels[1], `User North${whitespace}Sales (two)`);
+  assert.match(labels[2]!, /Group North Sales.*team/);
+  assert.deepEqual(labels.slice(3), recipients.slice(3).map(([, , name]) => name));
+  assert.deepEqual(items.map(item => item.targetLabel), recipients.map(([, , name]) => name));
 });
 
 test('dimension clauses replace the same field and canonicalize values', () => {
