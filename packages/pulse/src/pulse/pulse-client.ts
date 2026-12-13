@@ -147,7 +147,7 @@ export async function listMetricsInventory(
         return partial('Pulse metric inventory has an invalid total.');
       advertisedTotal = Math.max(advertisedTotal, data.total_available as number);
     }
-    const before = metrics.size;
+    let progressed = false;
     for (const record of data.metrics) {
       if (!isRecord(record)) return partial('Pulse metric inventory contains a malformed record.');
       const metadata = isRecord(record.metadata) ? record.metadata : undefined;
@@ -161,11 +161,13 @@ export async function listMetricsInventory(
           || previous.is_default !== record.is_default
           || !isDeepStrictEqual(inventorySpecifications(previous), inventorySpecifications(record))) {
           metrics.set(id, null);
+          progressed = true;
         }
         continue;
       }
       if (metrics.size >= maxItems) return partial('Pulse metric inventory exceeds the local item limit.');
       metrics.set(id, record);
+      progressed = true;
     }
     const next = data.next_page_token;
     if (next === undefined || next === null || next === '') {
@@ -178,7 +180,7 @@ export async function listMetricsInventory(
       // Exhaustion of the continuation protocol establishes completion, even when no total is supplied.
       return { metrics: rows, truncated: false };
     }
-    if (typeof next !== 'string' || !next.trim() || tokens.has(next) || metrics.size === before)
+    if (typeof next !== 'string' || !next.trim() || tokens.has(next) || !progressed)
       return partial('Pulse metric inventory has an invalid or repeated continuation.');
     tokens.add(next);
     token = next;

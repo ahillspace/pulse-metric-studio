@@ -152,9 +152,12 @@ test('publication refuses conflicting duplicates across pages in either order', 
 
 test('partial inventory keeps unrelated rows and excludes every conflicting ID across pages', async () => {
   const a = { id: 'A', is_default: false };
-  globalThis.fetch = async input => Response.json(new URL(String(input)).searchParams.has('page_token')
-    ? { metrics: [{ id: 'B', is_default: true }, a, { id: 'D' }] }
-    : { metrics: [{ id: 'B', is_default: false }, a, { ...a, is_default: true }, { id: 'C' }], next_page_token: 'next' });
+  globalThis.fetch = async input => {
+    const page = new URL(String(input)).searchParams.get('page_token');
+    if (page === 'last') return Response.json({ metrics: [a, { id: 'D' }] });
+    if (page === 'middle') return Response.json({ metrics: [{ id: 'B', is_default: true }], next_page_token: 'last' });
+    return Response.json({ metrics: [{ id: 'B', is_default: false }, a, { ...a, is_default: true }, { id: 'C' }], next_page_token: 'middle' });
+  };
   const inventory = await listMetricsInventory(session, 'definition');
   assert.equal(inventory.truncated, true);
   assert.deepEqual(inventory.metrics, [{ id: 'C' }, { id: 'D' }]);
