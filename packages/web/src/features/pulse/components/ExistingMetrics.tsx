@@ -212,13 +212,13 @@ export const ExistingMetrics = memo(function ExistingMetrics({ visible = true }:
     .filter((metric): metric is PulseRegistryMetric => Boolean(metric))
     .map((metric) => ({
       id: metric.metricId,
-      label: previewSourceLabel(
+      label: siblingLabels.get(metric.metricId)?.review ?? previewSourceLabel(
         metric.name,
         definitionById.get(metric.definitionId)?.name ?? metric.name,
         metric.metricId,
         metric.timeframeLabel ?? "",
       ),
-    })), [selectedMetricIds, metricById, definitionById]);
+    })), [selectedMetricIds, metricById, definitionById, siblingLabels]);
   const allDisplayedExpanded =
     displayedDefinitions.length > 0 &&
     displayedDefinitions.every((definition) =>

@@ -418,8 +418,7 @@ test("selecting ordinary variants for deletion never broadens to a definition or
 });
 
 
-test("Manager distinguishes filtered siblings when selecting and reviewing just one of them", async (t) => {
-  const fixture = await setup(t, "regional-deletion");
+function regionalInventory() {
   const source = inventory();
   const definition = source.definitions[0];
   definition.metrics = ["East", "West"].map((region, index) => ({
@@ -427,6 +426,46 @@ test("Manager distinguishes filtered siblings when selecting and reviewing just 
     isScoped: true, scopedState: "filtered",
     filters: [{ field: "Region", operator: "OPERATOR_EQUAL", categorical_values: [{ string_value: region }] }],
   }));
+  return source;
+}
+
+test("a Follow retry identifies which same-name regional metric was unsent", async (t) => {
+  const fixture = await setup(t, "regional-follow");
+  const source = regionalInventory();
+  useRegistry.getState().invalidateTargets();
+  t.after(() => useRegistry.getState().invalidateTargets(session));
+  useRegistry.setState({ inventory: source, followState: null, loading: false });
+  t.mock.method(registryApi, "followTargets", async () => ({ targets: [], errors: [] }));
+  t.mock.method(registryApi, "followState", async () => completeReadState());
+  const follow = t.mock.method(registryApi, "follow", async (_context: unknown, operations: Parameters<RegistryApi["follow"]>[1]) => ({
+    results: operations.map(({ metricId, target }) => ({
+      metricId, targetId: target.id, targetKind: target.kind, status: "failed", ok: false, sent: metricId === "variant-0",
+    })),
+  }));
+  const renderer = await fixture.mount();
+  act(() => renderer.root.findByProps({ "aria-label": "Select displayed metrics" }).props.onChange({ target: { checked: true } }));
+  await act(async () => { renderer.root.find(node => node.type === "button" && node.children.includes("Follow / Unfollow")).props.onClick(); });
+  act(() => renderer.root.findByProps({ role: "option" }).props.onMouseDown({ preventDefault() {} }));
+  const submit = (label: string) => act(async () => {
+    const button = renderer.root.find(node => node.type === "button" && node.findAllByType("span").some(span => span.children.includes(label)));
+    button.props.onClick();
+  });
+  await submit("Follow");
+  const rows = renderer.root.findByProps({ "aria-label": "Subscription results" }).findAllByType("li");
+  assert.deepEqual(rows.map(row => row.findByType("strong").children.join("")), [
+    "Revenue - Month to date - Region: East", "Revenue - Month to date - Region: West",
+  ]);
+  assert.deepEqual(rows.map(row => row.children.some(text => typeof text === "string" && text.includes("Included in retry"))), [false, true]);
+  await submit("Retry 1 unsent");
+  assert.deepEqual(follow.mock.calls.map(call => call.arguments[1].map(op => op.metricId)), [
+    ["variant-0", "variant-1"], ["variant-1"],
+  ]);
+});
+
+test("Manager distinguishes filtered siblings when selecting and reviewing just one of them", async (t) => {
+  const fixture = await setup(t, "regional-deletion");
+  const source = regionalInventory();
+  const definition = source.definitions[0];
   useRegistry.setState({ inventory: source, followState: null, loading: false });
   const preview = t.mock.method(pulseApi, "previewDelete", async (input: Parameters<typeof pulseApi.previewDelete>[0]) => ({
     ...input, previewFingerprint: "regional-plan", warnings: [],
