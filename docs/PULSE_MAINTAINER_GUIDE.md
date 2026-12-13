@@ -162,6 +162,8 @@ Saved connection actions wait for those requests to finish or fail.
 When saved connection labels match, the list and removal prompt include enough of the saved connection ID to distinguish them.
 Checks of existing sessions and permissions never sign in with saved credentials.
 Deleting another saved connection checks the active session without signing back in to a disconnected site.
+A status check retains datasource choices for the same session until a reload succeeds.
+Losing or changing the session clears those choices immediately.
 Confirmed removal clears the matching session before the saved list and status refresh.
 If either refresh fails, the deletion still stands.
 Activation and disconnection use connection identity and session generation to protect a newer activation from an older request.
@@ -304,6 +306,7 @@ A repeated metric ID with conflicting ownership, default flags or specifications
 The conflicting metric is omitted from the partial inventory and publication cannot use it for automatic following.
 Reads that return only these variants or no metrics leave resolution pending while Tableau propagates the default metric.
 Permission failures and malformed Pulse response contracts fail resolution immediately.
+A 404 while reading one candidate counts toward the five detail reads per poll and allows the scan to continue to the next candidate.
 Retryable read failures retain the final provider diagnostic when polling exhausts; a later healthy empty read restores pending visibility.
 Resolution failure preserves confirmed creation and explains skipped following without replaying the definition write.
 One `followMode` records the intended post-publication action: `self`, `group`, or `none`.
@@ -532,6 +535,7 @@ Backend coverage invalidation fences both mutation admission and completion, inc
 A relationship read during a write cannot remain authoritative after that write settles.
 Unsent targets preserve prior display evidence; known cooldown defers provider reconciliation until an explicit retry or refresh.
 Retry sends only pairs confirmed unsent and retains completed and unknown outcomes for the other recipients.
+The retry dialog marks the included pairs and distinguishes same-named recipients by type and, when needed, ID.
 A follower's declared types and typed IDs must agree on user or group.
 An unrecognized or conflicting type leaves the matching ID unresolved and blocks Unfollow for that recipient.
 Within one Unfollow command, reaching the local subscription scan limit stops repeated lookups for that metric.
@@ -555,6 +559,7 @@ Follower counts come from the Manager's cached follow state; unavailable counts 
 Deletion review does not fetch follower identities or refresh counts.
 Completed deletion outcomes use one results dialog; admission errors remain in the review dialog.
 Manager retains unread results while hidden and mounts the results dialog when the user returns.
+A result received after returning to the same datasource and session appears once the current review closes.
 Outside deletion review, deliberate follower inspection uses the per-metric follower-detail endpoint; unavailable or partial reads remain explicit.
 
 Metric Manager previews use Tableau's springboard insight and metric card image APIs through the existing authenticated connection.
@@ -666,10 +671,13 @@ Only an explicit connection test or authoring request submits a prompt.
 Model catalogs are optional provider capabilities.
 Codex and Claude Code accept explicit model identifiers; OpenCode discovers its configured catalog.
 Settings can discover models for the saved OpenCode launcher on opening.
+A saved blank command uses `opencode` for setup, discovery and completion.
+A setup request that omits the command can use `OPENCODE_BIN`.
 After editing its command, choose Reload models to run discovery with the new command.
 Concurrent OpenCode executable checks share one lookup.
 Later checks resolve the launcher again to pick up installation changes.
 Provider selection checks local launcher and model configuration without duplicating the capability subprocess.
+If the profile changes or disappears during the check, selection fails and the earlier check cannot change the replacement profile’s readiness.
 Each completion resolves current launch settings and owns its capability preflight.
 Explicit setup and health checks still inspect capabilities.
 Opening an existing provider editor can discover models using its original saved launch definition.
