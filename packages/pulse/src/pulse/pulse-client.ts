@@ -309,7 +309,8 @@ async function findDefaultMetric(
       continue;
     }
 
-    if (!explicit && inspected.get(id) !== 'pending') continue;
+    const state = inspected.get(id);
+    if (!explicit && state !== 'pending') continue;
     let detail: PulseExactMetric | undefined;
     if (!explicit || timeframe === 'incomplete') {
       if (reads >= DEFAULT_METRIC_DETAILS_PER_POLL) {
@@ -323,8 +324,8 @@ async function findDefaultMetric(
       try {
         detail = await getPulseMetric(session, id);
       } catch (error) {
-        if (!(error instanceof TableauError && error.kind === 'http' && error.status === 404)) throw error;
-        // One listed metric can lag behind the others. Retry it after checking the rest.
+        // Only an explicit default can revisit a variant. A failed read cannot undo its exclusion.
+        if (state === 'variant' || !(error instanceof TableauError) || error.kind !== 'http' || error.status !== 404) throw error;
         missingDetails.set(id, error);
         inspected.set(id, 'checked');
         continue;

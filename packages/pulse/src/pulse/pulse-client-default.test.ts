@@ -346,6 +346,22 @@ test('a previously listed variant stays excluded if a later poll omits its defau
   assert.equal(polls, 2);
 });
 
+test('a missing detail for an explicit default cannot undo an earlier variant exclusion', async () => {
+  const lists = [
+    { id: 'A', is_default: false },
+    { id: 'A', is_default: true },
+    { id: 'A', specification: monthToDate },
+  ];
+  let polls = 0;
+  globalThis.fetch = async input => {
+    if (!String(input).endsWith('/metrics/A')) return Response.json({ metrics: [lists[polls++]] });
+    if (polls === 2) return Response.json({ error: 'Not visible yet' }, { status: 404 });
+    return Response.json({ metric: { id: 'A', specification: monthToDate } });
+  };
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 3), null);
+  assert.equal(polls, 3);
+});
+
 const regional = {
   ...monthToDate,
   filters: [{ field: 'Region', operator: 'OPERATOR_EQUAL', categorical_values: [{ string_value: 'Captured West' }], include_null: false }],
