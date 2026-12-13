@@ -213,6 +213,46 @@ test('a previously disputed ID can still introduce another conflicting alias', a
   assert.deepEqual(listed.conflictingMetricIds, ['A', 'B']);
 });
 
+test('a malformed row cannot hide a later contradictory default flag from deletion review', async () => {
+  let reads = 0;
+  mockDefinitionLists((definitionId, nextPage) => {
+    reads++;
+    const metric = { id: 'A', definition_id: definitionId, specification: { filters: [] }, is_default: false };
+    return Response.json(nextPage
+      ? { metrics: [null, { ...metric, is_default: true }, { ...metric, id: 'late' }], next_page_token: 'unused' }
+      : { metrics: [metric, { ...metric, id: 'safe' }], next_page_token: 'next' });
+  }, ['first']);
+  const { snapshotId, failures } = await loadPulseInventory(session, 'datasource');
+  await assert.rejects(new PulseDeletionService().preview({
+    context, snapshotId, definitionIds: [], metricIds: ['A'], allowIncompleteInventory: true,
+  }), { code: 'delete_selection_unavailable' });
+  assert.deepEqual([...getInventorySourceFacts(session, snapshotId, ['A', 'late', 'safe']).facts.keys()], ['safe']);
+  assert.match(failures[0]!.diagnostic.message, /malformed record/);
+  assert.equal(reads, 2);
+});
+
+for (const [cause, firstRow, diagnostic] of [
+  ['invalid total', { id: 'extra' }, /invalid total/],
+  ['missing ID', {}, /without an identifier/],
+  ['item limit', { id: 'extra' }, /item limit/],
+] as const) {
+  test(`retained IDs and aliases are checked through the end of a page after a pagination error (${cause})`, async () => {
+    let reads = 0;
+    globalThis.fetch = async () => Response.json(++reads === 1
+      ? { metrics: [{ id: 'A', is_default: false }, { id: 'B' }, { id: 'safe' }], next_page_token: 'next' }
+      : {
+        ...(cause === 'invalid total' ? { total_available: -1 } : {}),
+        metrics: [firstRow, { id: 'A', is_default: true }, { id: 'other', metadata: { id: 'B' } }, { id: 'late' }],
+        next_page_token: 'unused',
+      });
+    const result = await listMetricsInventory(session, 'first', { maxItems: cause === 'item limit' ? 3 : 10 });
+    assert.deepEqual(result.metrics, [{ id: 'safe' }]);
+    assert.deepEqual(result.conflictingMetricIds, ['A', 'B']);
+    assert.match(result.diagnostic!.message, diagnostic);
+    assert.equal(reads, 2);
+  });
+}
+
 test('an exact metric read that contradicts its ID disqualifies both aliases', async () => {
   globalThis.fetch = async input => {
     const path = new URL(String(input)).pathname;

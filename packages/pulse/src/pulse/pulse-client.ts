@@ -149,19 +149,28 @@ export async function listMetricsInventory(
       return { ...partial(boundedProviderDiagnostic(error)), ...(error instanceof TableauResponseSizeError ? { responseSizeExceeded: true as const } : {}) };
     }
     if (!isRecord(data) || !Array.isArray(data.metrics)) return partial('Pulse metric inventory page requires a metrics array.');
+    // After the first defect, the rest of this page can disprove retained rows but cannot add any.
+    let pageFailure: string | undefined;
     if (data.total_available !== undefined) {
       if (!Number.isSafeInteger(data.total_available) || (data.total_available as number) < 0)
-        return partial('Pulse metric inventory has an invalid total.');
-      advertisedTotal = Math.max(advertisedTotal, data.total_available as number);
+        pageFailure = 'Pulse metric inventory has an invalid total.';
+      else advertisedTotal = Math.max(advertisedTotal, data.total_available as number);
     }
     let progressed = false;
     for (const record of data.metrics) {
-      if (!isRecord(record)) return partial('Pulse metric inventory contains a malformed record.');
+      if (!isRecord(record)) {
+        pageFailure ??= 'Pulse metric inventory contains a malformed record.';
+        continue;
+      }
       const metadata = isRecord(record.metadata) ? record.metadata : undefined;
       const alias = stringValue(metadata?.id);
       const id = stringValue(record.id) || alias;
-      if (!id) return partial('Pulse metric inventory contains a record without an identifier.');
+      if (!id) {
+        pageFailure ??= 'Pulse metric inventory contains a record without an identifier.';
+        continue;
+      }
       const previous = metrics.get(id);
+      if (!previous && metrics.size >= maxItems) pageFailure ??= 'Pulse metric inventory exceeds the local item limit.';
       // Even a previously disputed ID can introduce a conflicting alias.
       const conflict = metricIdentityConflict(record, id, definitionId, session.siteId);
       const duplicateConflict = previous && (conflict || metricIdentityConflict(previous, id, definitionId, session.siteId)
@@ -169,15 +178,15 @@ export async function listMetricsInventory(
         || !isDeepStrictEqual(inventorySpecifications(previous), inventorySpecifications(record)));
       if (conflict === 'metric' || duplicateConflict) {
         const before = conflictingMetricIds.size;
-        conflictingMetricIds.add(id);
-        if (alias) conflictingMetricIds.add(alias);
+        if (!pageFailure || previous) conflictingMetricIds.add(id);
+        if (alias && (!pageFailure || metrics.has(alias))) conflictingMetricIds.add(alias);
         if (conflictingMetricIds.size !== before) progressed = true;
       }
-      if (previous) continue;
-      if (metrics.size >= maxItems) return partial('Pulse metric inventory exceeds the local item limit.');
+      if (previous || pageFailure) continue;
       metrics.set(id, record);
       progressed = true;
     }
+    if (pageFailure) return partial(pageFailure);
     const next = data.next_page_token;
     if (next === undefined || next === null || next === '') {
       if (conflictingMetricIds.size) return partial(METRIC_CONFLICT);
