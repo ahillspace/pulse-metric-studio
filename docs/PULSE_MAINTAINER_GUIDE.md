@@ -527,7 +527,8 @@ Backend coverage invalidation fences both mutation admission and completion, inc
 A relationship read during a write cannot remain authoritative after that write settles.
 Unsent targets preserve prior display evidence; known cooldown defers provider reconciliation until an explicit retry or refresh.
 Retry sends only pairs confirmed unsent and retains completed and unknown outcomes for the other recipients.
-An unrecognized follower type with a matching ID leaves Unfollow unresolved.
+A follower's declared types and typed IDs must agree on user or group.
+An unrecognized or conflicting type leaves the matching ID unresolved and blocks Unfollow for that recipient.
 Within one Unfollow command, reaching the local subscription scan limit stops repeated lookups for that metric.
 Directory reads share bounded session-owned cache entries with an explicit refresh path.
 Group creation and removal invalidate the affected owner's target directory; ordinary subscription changes retain it.

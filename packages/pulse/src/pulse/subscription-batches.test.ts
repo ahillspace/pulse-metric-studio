@@ -47,6 +47,27 @@ test('a display name does not resolve an unknown follower type', async () => {
   assert.match(detail.errors.join(' '), /unsupported follower type/i);
 });
 
+test('ambiguous follower types cannot identify a subscription for deletion', async () => {
+  const deletes: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    if (init?.method === 'DELETE') {
+      deletes.push(new URL(String(input)).pathname);
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({ subscriptions: [
+      { id: 'unknown', follower: { id: 'recipient-a', type: 'NOT_A_USER', name: 'Sales' } },
+      { id: 'known', follower: { id: 'recipient-b', subjectType: 'user', name: 'Bob' } },
+      { id: 'contradiction', follower: { user_id: 'recipient-c', type: 'GROUP', name: 'Sales' } },
+    ] });
+  };
+  const [detail] = await getFollowersDetail(session, ['metric']);
+  assert.equal(detail?.status, 'partial');
+  assert.deepEqual(detail.followers.map(follower => follower.type).sort(), ['UNKNOWN', 'UNKNOWN', 'USER']);
+  const results = await unfollowTargets(session, { operations });
+  assert.deepEqual(results.map(result => result.status), ['failed', 'unfollowed', 'failed']);
+  assert.deepEqual(deletes, ['/api/-/pulse/subscriptions/known']);
+});
+
 test('unfollow leaves ambiguous follower IDs untouched and handles unrelated recipients', async () => {
   const deletes: string[] = [];
   globalThis.fetch = async (input, init) => {

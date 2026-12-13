@@ -935,14 +935,18 @@ function normalizeSubscriptionRecord(record: unknown, index: number, expectedMet
   const userId = stringValue(follower.user_id ?? follower.userId ?? nestedUser?.id ?? nestedUser?.luid);
   const groupId = stringValue(follower.group_id ?? follower.groupId ?? nestedGroup?.id ?? nestedGroup?.luid);
   if (userId && groupId) throw unsupportedContract(`subscription follower ${index} has conflicting identities`, record);
-  const explicitType = stringValue(follower.type ?? follower.subjectType ?? follower.kind).toUpperCase();
   const genericId = stringValue(follower.follower_id ?? follower.followerId ?? follower.id ?? follower.luid);
   const id = groupId || userId || genericId;
   if (!id) throw unsupportedContract(`subscription follower ${index}`, record);
 
-  let type: PulseFollowerType = 'UNKNOWN';
-  if (groupId || explicitType.includes('GROUP') || record.group === follower) type = 'GROUP';
-  else if (userId || explicitType.includes('USER') || record.user === follower) type = 'USER';
+  // Only unanimous, recognized evidence can authorize a match. Keep the ID for partial results.
+  const types = new Set([follower.type, follower.subjectType, follower.kind]
+    .filter(value => value !== undefined)
+    .map(value => stringValue(value).toUpperCase()));
+  if (groupId || record.group === follower) types.add('GROUP');
+  if (userId || record.user === follower) types.add('USER');
+  const [kind] = types;
+  const type: PulseFollowerType = types.size === 1 && (kind === 'USER' || kind === 'GROUP') ? kind : 'UNKNOWN';
 
   const name = stringValue(
     follower.name
