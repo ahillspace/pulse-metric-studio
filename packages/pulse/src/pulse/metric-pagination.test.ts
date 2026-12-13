@@ -175,6 +175,23 @@ test('a confirmed variant still claims its ID after its definition leaves the re
   }), { code: 'delete_selection_unavailable' });
 });
 
+test('a pending refresh retains a variant claim even when the refresh omits its parent', async () => {
+  const row = (id: string, definition_id: string) => ({ id, definition_id, specification: { filters: [] }, is_default: false });
+  mockDefinitionLists(id => Response.json({ metrics: [row('source', id)] }), ['second']);
+  const base = await loadPulseInventory(session, 'datasource');
+  mockDefinitionLists(id => Response.json({ metrics: [row('variant', id)] }), ['first']);
+  const pending = loadPulseInventory(session, 'datasource', { refresh: true });
+  const patch = patchPulseInventory(session, context, base.snapshotId, {
+    upserts: [{ definitionId: 'second', metric: { ...base.definitions[0]!.metrics[0]!, metricId: 'variant' } }],
+    removedMetricIds: [], removedDefinitionIds: [],
+  })!;
+  assert.equal(patch.upserts.length, 1);
+  const { snapshotId } = await pending;
+  await assert.rejects(new PulseDeletionService().preview({
+    context, snapshotId, definitionIds: [], metricIds: ['variant'], allowIncompleteInventory: true,
+  }), { code: 'delete_selection_unavailable' });
+});
+
 test('a conflicting metadata ID cannot become a deletion target under another definition', async () => {
   mockDefinitionLists(id => Response.json({ metrics: [{
     id, definition_id: id, specification: { filters: [] }, is_default: false,

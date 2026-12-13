@@ -210,14 +210,14 @@ export function patchPulseInventory(session: TableauSession, owner: PulseDraftCo
   for (const id of changes.removedMetricIds) state.deletedMetrics.set(id, sequence);
   for (const id of changes.removedDefinitionIds) state.deletedDefinitions.set(id, sequence);
   const disputedMetricIds = new Set(latest.disputedMetricIds);
-  const disputed = new Set<string>();
+  const disputedUpserts = new Set<string>();
   if (changes.upserts.length) {
     omitAmbiguousMetrics(inventory, facts, disputedMetricIds);
-    for (const { metric } of changes.upserts) if (disputedMetricIds.has(metric.metricId)) disputed.add(metric.metricId);
-    changes.upserts = changes.upserts.filter(({ metric }) => !disputed.has(metric.metricId));
+    for (const { metric } of changes.upserts) if (disputedMetricIds.has(metric.metricId)) disputedUpserts.add(metric.metricId);
+    changes.upserts = changes.upserts.filter(({ metric }) => !disputedUpserts.has(metric.metricId));
   }
   if (state.pendingReads.size) {
-    const conflicts = inventory.failures.filter(row => row.metricId && disputed.has(row.metricId));
+    const conflicts = inventory.failures.filter(row => row.metricId && disputedUpserts.has(row.metricId));
     state.journal.push({ sequence, changes, conflicts });
   }
   pruneJournal(state);

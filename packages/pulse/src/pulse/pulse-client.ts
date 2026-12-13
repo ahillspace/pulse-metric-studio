@@ -164,10 +164,10 @@ export async function listMetricsInventory(
       const previous = metrics.get(id);
       // Even a previously disputed ID can introduce a conflicting alias.
       const conflict = metricIdentityConflict(record, id, definitionId, session.siteId);
-      if (conflict === 'metric' || (previous && (
-          conflict || metricIdentityConflict(previous, id, definitionId, session.siteId)
-          || previous.is_default !== record.is_default
-          || !isDeepStrictEqual(inventorySpecifications(previous), inventorySpecifications(record))))) {
+      const duplicateConflict = previous && (conflict || metricIdentityConflict(previous, id, definitionId, session.siteId)
+        || previous.is_default !== record.is_default
+        || !isDeepStrictEqual(inventorySpecifications(previous), inventorySpecifications(record)));
+      if (conflict === 'metric' || duplicateConflict) {
         const before = conflictingMetricIds.size;
         conflictingMetricIds.add(id);
         if (alias) conflictingMetricIds.add(alias);
