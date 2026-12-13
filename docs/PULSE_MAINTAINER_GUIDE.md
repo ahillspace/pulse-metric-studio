@@ -306,7 +306,7 @@ A repeated metric ID with conflicting ownership, default flags or specifications
 The conflicting metric is omitted from the partial inventory and publication cannot use it for automatic following.
 Reads that return only these variants or no metrics leave resolution pending while Tableau propagates the default metric.
 Permission failures and malformed Pulse response contracts fail resolution immediately.
-A 404 while reading one candidate counts toward the five detail reads per poll and allows the scan to continue to the next candidate.
+When no default is flagged, a 404 for one candidate counts toward the five detail reads per poll and the scan continues to the next eligible candidate.
 Retryable read failures retain the final provider diagnostic when polling exhausts; a later healthy empty read restores pending visibility.
 Resolution failure preserves confirmed creation and explains skipped following without replaying the definition write.
 One `followMode` records the intended post-publication action: `self`, `group`, or `none`.
