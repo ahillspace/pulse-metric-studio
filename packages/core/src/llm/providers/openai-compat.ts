@@ -201,12 +201,15 @@ function messageShape(message: LlmMessage) {
   return { role: message.role, content: message.content };
 }
 
-function contentText(blocks: unknown): string {
+function contentText(protocol: 'openai-responses' | 'anthropic-messages', blocks: unknown): string {
   if (!Array.isArray(blocks)) return '';
   let text = '';
   for (const block of blocks) {
     if (!block || typeof block !== 'object' || Array.isArray(block)) return '';
-    if (block.text === undefined && block.type !== 'text' && block.type !== 'output_text') continue;
+    const isText = block.type === undefined
+      ? block.text !== undefined
+      : block.type === 'text' || (protocol === 'openai-responses' && block.type === 'output_text');
+    if (!isText) continue;
     if (typeof block.text !== 'string') return '';
     text += block.text;
   }
@@ -214,17 +217,19 @@ function contentText(blocks: unknown): string {
 }
 
 function responseText(protocol: StoredLlmProfile['protocol'], data: any): string {
-  if (protocol === 'anthropic-messages') return contentText(data?.content);
+  if (protocol === 'anthropic-messages') return contentText(protocol, data?.content);
   if (protocol === 'openai-responses') {
     if (typeof data?.output_text === 'string') return data.output_text.trim();
     const output: unknown = data?.output;
     if (!Array.isArray(output)) return '';
-    // Compatible gateways may omit type and role tags. Explicit tags must describe assistant text.
-    const messages = output.filter(item => (item?.type === undefined || item.type === 'message')
-      && (item?.role === undefined || item.role === 'assistant'));
-    if (messages.some(item => item?.content != null && !Array.isArray(item.content))) return '';
-    const parts = messages.flatMap(item => item?.content ?? []);
-    return contentText(parts.filter(part => part?.type === undefined || part.type === 'output_text' || part.type === 'text'));
+    const messages = output.filter(item => {
+      const { type, role, content } = item ?? {};
+      // Gateways can omit both tags. Only then does content identify a message.
+      if (type === undefined && role === undefined) return content != null;
+      return (type === undefined || type === 'message') && (role === undefined || role === 'assistant');
+    });
+    if (messages.some(item => !Array.isArray(item.content))) return '';
+    return contentText(protocol, messages.flatMap(item => item.content));
   }
   const content = Array.isArray(data?.choices) ? data.choices[0]?.message?.content : undefined;
   return typeof content === 'string' ? content.trim() : '';

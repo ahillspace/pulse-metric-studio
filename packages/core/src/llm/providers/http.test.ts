@@ -93,11 +93,18 @@ test('Responses and Anthropic Messages profiles use protocol-specific request an
   assert.deepEqual(seen, ['https://gateway.example.test/v1/responses', 'https://gateway.example.test/v1/messages']);
 });
 
+const okMessage = { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] };
 for (const [protocol, body] of [
   ['openai-responses', { output: {} }],
   ['openai-responses', { output: [{ content: { text: 'invalid' } }] }],
+  ['openai-responses', { output: [okMessage, { type: 'message', role: 'assistant' }] }],
+  ['openai-responses', { output: [okMessage, { type: 'message', role: 'assistant', content: null }] }],
+  ['openai-responses', { output: [okMessage, { type: 'message' }] }],
+  ['openai-responses', { output: [okMessage, { role: 'assistant' }] }],
   ['openai-responses', { output: [{ content: [{ type: 'output_text', text: 'partial' }, { type: 'output_text' }] }] }],
   ['anthropic-messages', { content: {} }],
+  ['anthropic-messages', { content: [{ type: 'thinking', text: 'OK' }] }],
+  ['anthropic-messages', { content: [{ type: 'tool_use', text: 'OK' }] }],
   ['anthropic-messages', { content: [{ type: 'text', text: 'partial' }, { type: 'text' }] }],
   ['anthropic-messages', { content: [{ text: 'partial' }, { text: {} }] }],
   ['openai-chat', { choices: [{ message: { content: {} } }] }],
@@ -117,14 +124,20 @@ for (const [protocol, body] of [
 
 test('Anthropic preserves the answer alongside non-text blocks', async () => {
   const provider = new HttpLlmProvider(profile('anthropic-messages'), async () => Response.json({
-    content: [{ type: 'thinking', thinking: 'internal' }, { type: 'text', text: 'answer' }],
+    content: [
+      { type: 'thinking', thinking: 'internal' },
+      { type: 'thinking', text: 'internal' },
+      { type: 'text', text: 'first ' },
+      { type: 'output_text', text: 'wrong protocol' },
+      { text: 'second' },
+    ],
   }), allowEndpoint);
-  assert.equal((await provider.complete({ messages: [] })).text, 'answer');
+  assert.equal((await provider.complete({ messages: [] })).text, 'first second');
 });
 
 test('Responses combines text parts and skips non-message output', async () => {
   const provider = new HttpLlmProvider(profile('openai-responses'), async () => Response.json({
-    output: [{ type: 'reasoning' }, { content: [{ text: 'first ' }, { text: 'second' }] }],
+    output: [{ type: 'reasoning' }, {}, { content: [{ text: 'first ' }, { text: 'second' }] }],
   }), allowEndpoint);
   assert.equal((await provider.complete({ messages: [] })).text, 'first second');
 });
