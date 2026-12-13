@@ -191,13 +191,16 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
         const result = await dependencies.listSubscriptionPage(session, { ...(metricId ? { metricId } : {}), ...(captured.scope === 'user' && !metricId ? { userId: session.userId } : {}), ...(target.token ? { pageToken: target.token } : {}) });
         assertCurrentView();
         if (version !== target.version) return;
-        const remaining = Math.max(0, 2000 - target.scanned), scanned = result.subscriptions.slice(0, remaining);
-        const overflow = result.subscriptions.length > remaining;
-        target.pages++; target.scanned += scanned.length; target.error = undefined;
-        const records = scanned.filter(record => metricId || (record.metricId && captured.metricIds.has(record.metricId) && !captured.invalidated.has(record.metricId)));
-        // Site limits apply to scanned records, even though unrelated identities are not retained.
+        // One provider row can claim multiple IDs. Reconcile the whole boundary page
+        // before limiting retained rows, so the cutoff cannot split a conflict.
+        const remaining = 2000 - target.scanned;
+        target.pages++; target.scanned += Math.min(remaining, result.subscriptions.length); target.error = undefined;
+        const records = result.subscriptions.filter(record => metricId || (record.metricId && captured.metricIds.has(record.metricId) && !captured.invalidated.has(record.metricId)));
+        if (result.subscriptions.length > remaining) {
+          target.records = reconcileSubscriptionFollowers([...target.records, ...records]).slice(0, 2000);
+          target.token = undefined; stopAtLimit(target); return;
+        }
         target.records.push(...records);
-        if (overflow) { target.token = undefined; stopAtLimit(target); return; }
         if (!result.nextPageToken) { target.complete = true; target.token = undefined; return; }
         if (target.seen.has(result.nextPageToken) || !result.subscriptions.length) { target.error = new Error('Tableau returned an invalid follower page token, so the list stopped.'); target.token = undefined; target.terminal = true; return; }
         target.seen.add(result.nextPageToken); target.token = result.nextPageToken;
@@ -251,8 +254,9 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
     if (!target || view.targeted.get(metricId) !== target) {
       entries.push({ metricId, subscriptions: null, complete: false, canLoadMore: true, diagnostic: { message: CHANGED_WHILE_LOADING } }); continue;
     }
-    // Reconcile both bounded reads before clipping the partial result for display.
-    const records = reconcileSubscriptionFollowers(target.complete ? target.records : [...positives(metricId), ...target.records]).slice(0, 2000);
+    // Reconcile both bounded reads, giving direct evidence priority over site
+    // discovery when only part of the result fits.
+    const records = reconcileSubscriptionFollowers(target.complete ? target.records : [...target.records, ...positives(metricId)]).slice(0, 2000);
     const hasEvidence = target.complete || records.length > 0;
     const canLoadMore = !target.complete && !target.terminal && target.pages < 20 && target.scanned < 2000;
     entries.push({ metricId, subscriptions: hasEvidence ? records : null, complete: target.complete, canLoadMore, ...(!target.complete ? { diagnostic: { message: target.error instanceof Error ? target.error.message : MORE_FOLLOWERS } } : {}) });

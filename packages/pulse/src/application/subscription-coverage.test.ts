@@ -65,7 +65,7 @@ test('switching to personal detail never upgrades retained unqualified site abse
   assert.equal(calls, 2);
 });
 
-test('a partial target read can contradict an earlier subscription even at the site record limit', async () => {
+for (const independent of [false, true]) test(`resolve disputed site evidence at the limit with an independent subscription: ${independent}`, async () => {
   const dependencies: SubscriptionDependencies = { ...isolated,
     listSubscriptionPage: async (_session, input) => {
       if (!input.metricId) return {
@@ -73,12 +73,31 @@ test('a partial target read can contradict an earlier subscription even at the s
         nextPageToken: null,
       };
       if (input.pageToken) throw new Error('Continuation unavailable');
-      return { subscriptions: [{ id: '0', metricId: 'a', follower: { id: 'group', type: 'GROUP' } }], nextPageToken: 'more' };
+      return { subscriptions: [
+        { id: '0', metricId: 'a', follower: { id: 'group', type: 'GROUP' } },
+        ...(independent ? [{ id: 'separate', metricId: 'a', follower: { id: 'user-0', type: 'USER' as const } }] : []),
+      ], nextPageToken: 'more' };
+    },
+  };
+  const state = await getFollowState(fixture(), 'user-0', [], ['a'], { detail: true }, dependencies);
+  assert.equal(state.userFollowsByMetricId.a, independent ? true : undefined);
+  assert.ok(state.userFollowerIdsByMetricId.a?.includes('user-1'));
+});
+
+test('crossing the record limit does not split a disputed subscription from its earlier match', async () => {
+  const dependencies: SubscriptionDependencies = { ...isolated,
+    listSubscriptionPage: async (_session, input) => {
+      if (!input.metricId) return { subscriptions: [], nextPageToken: null };
+      const subscriptions = Array.from({ length: 2000 }, (_, i) => ({
+        id: String(i), metricId: 'a', follower: { id: `user-${i}`, type: 'USER' as const },
+      }));
+      return { subscriptions: [...subscriptions, { id: '0', metricId: 'a', follower: { id: 'group', type: 'GROUP' } }], nextPageToken: null };
     },
   };
   const state = await getFollowState(fixture(), 'user-0', [], ['a'], { detail: true }, dependencies);
   assert.equal(state.userFollowsByMetricId.a, undefined);
   assert.ok(state.userFollowerIdsByMetricId.a?.includes('user-1'));
+  assert.equal(state.coverage?.canLoadMore, false);
 });
 
 test('record exhaustion is terminal and explains why continuation is unavailable', async () => {
