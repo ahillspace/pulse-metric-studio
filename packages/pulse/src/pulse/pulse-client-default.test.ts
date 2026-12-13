@@ -237,6 +237,35 @@ test('detail 404s count against the read cap and the next poll advances to the s
   assert.deepEqual(reads, ['metrics', '0', '1', '2', '3', '4', 'metrics', '5']);
 });
 
+test('an inconclusive sixth detail preserves only the missing candidates still eligible after the read cap', async () => {
+  const metrics = Array.from({ length: 6 }, (_, index) => ({ id: String(index) }));
+  let polls = 0;
+  globalThis.fetch = async input => {
+    const id = new URL(String(input)).pathname.split('/').at(-1)!;
+    if (id === 'metrics') return Response.json({ metrics: ++polls === 1
+      ? metrics
+      : [{ id: '2' }, { id: '1' }, { id: '3', is_default: false }, { id: '5' }] });
+    if (id === '5') return Response.json({ metric: { id, specification: monthToDate } });
+    return Response.json({ error: { summary: `Missing metric ${id}` } }, { status: 404 });
+  };
+  await assert.rejects(resolveDefaultMetricId(session, 'definition', 2),
+    (error: unknown) => error instanceof TableauError && error.status === 404 && error.providerInfo?.summary === 'Missing metric 2');
+});
+
+test('a filtered list row beyond the detail cap clears its previous 404', async () => {
+  const metrics = Array.from({ length: 6 }, (_, index) => ({ id: String(index) }));
+  let polls = 0;
+  globalThis.fetch = async input => {
+    const id = new URL(String(input)).pathname.split('/').at(-1)!;
+    if (id === 'metrics') return Response.json({ metrics: ++polls === 1
+      ? [{ id: 'A' }]
+      : [...metrics, { id: 'A', specification: { filters: [{ field: 'Region' }] } }] });
+    if (id === 'A') return Response.json({ error: 'Not visible yet' }, { status: 404 });
+    return Response.json({ metric: { id, is_default: false } });
+  };
+  assert.equal(await resolveDefaultMetricId(session, 'definition', 2), null);
+});
+
 test('a missing detail is retried and its final diagnostic survives exhaustion', async () => {
   let details = 0;
   globalThis.fetch = async input => String(input).endsWith('/metrics/A')

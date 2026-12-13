@@ -236,16 +236,16 @@ export async function resolveDefaultMetricId(
   attempts = 6,
 ): Promise<string | null> {
   let lastFailure: unknown;
-  const inspected = new Map<string, DefaultMetricScanState>();
+  const scan: DefaultMetricScan = { inspected: new Map(), missingDetails: new Map() };
   const siteId = session.siteId;
   for (let i = 0; i < attempts; i++) {
     if (i > 0) await sleep(1200 * i);
     try {
       const metrics = await listMetricsForDefinition(session, definitionId);
-      // A healthy read can show variants before the default has propagated.
-      lastFailure = undefined;
-      const id = await findDefaultMetric(session, metrics, definitionId, siteId, inspected);
+      const id = await findDefaultMetric(session, metrics, definitionId, siteId, scan);
       if (id) return id;
+      // A healthy list clears old failures except for missing details still awaiting a retry.
+      lastFailure = [...scan.missingDetails.values()].at(-1);
     } catch (e) {
       const retryable = e instanceof TableauError && !(e instanceof PulseContractError) && !(e instanceof TableauResponseSizeError)
         && e.kind !== 'auth' && (e.kind === 'network' || [404, 408, 429].includes(e.status) || e.status >= 500);
@@ -259,7 +259,10 @@ export async function resolveDefaultMetricId(
 
 // Bound detail requests even when a large inventory omits every default flag.
 const DEFAULT_METRIC_DETAILS_PER_POLL = 5;
-type DefaultMetricScanState = 'pending' | 'checked' | 'variant';
+interface DefaultMetricScan {
+  inspected: Map<string, 'pending' | 'checked' | 'variant'>;
+  missingDetails: Map<string, TableauError>;
+}
 
 function assertPublicationMetric(metric: PulseExactMetric, id: string, definitionId: string, siteId: string): void {
   if (!(metric.id || metric.metadata?.id) || metricIdentityConflict(metric, id, definitionId, siteId) ||
@@ -273,26 +276,36 @@ async function findDefaultMetric(
   metrics: PulseExactMetric[],
   definitionId: string,
   siteId: string,
-  inspected: Map<string, DefaultMetricScanState>,
+  { inspected, missingDetails }: DefaultMetricScan,
 ): Promise<string | null> {
   // Track all IDs before any detail read can interrupt this poll.
+  const defaults = new Map<string, PulseExactMetric>();
+  const unflagged = new Map<string, PulseExactMetric>();
   for (const metric of metrics) {
     const id = stringValue(metric.id ?? metric.metadata?.id);
     assertPublicationMetric(metric, id, definitionId, siteId);
-    if (metric.is_default === false) inspected.set(id, 'variant');
-    else if (!inspected.has(id)) inspected.set(id, 'pending');
-  }
-  const defaults = metrics.filter(metric => metric.is_default === true);
-  if (defaults.length > 1) return null;
-  const explicit = defaults.length === 1;
-  const candidates = explicit ? defaults : metrics.filter(metric => metric.is_default === undefined);
-  let reads = 0;
-  let missingDetail: TableauError | undefined;
-  for (const candidate of candidates) {
-    const id = stringValue(candidate.id ?? candidate.metadata?.id);
-    let timeframe = publicationTimeframe(candidate);
-    if (timeframe === 'filtered' || (!explicit && candidates.length > 1 && timeframe === 'other')) {
+    if (metric.is_default === false) {
       inspected.set(id, 'variant');
+      continue;
+    }
+    if (!inspected.has(id)) inspected.set(id, 'pending');
+    if (metric.is_default) defaults.set(id, metric);
+    else unflagged.set(id, metric);
+  }
+  if (defaults.size > 1) {
+    missingDetails.clear();
+    return null;
+  }
+  const explicit = defaults.size === 1;
+  const candidates = explicit ? defaults : unflagged;
+  for (const id of missingDetails.keys()) if (!candidates.has(id)) missingDetails.delete(id);
+  let reads = 0;
+  let deferred = false;
+  for (const [id, candidate] of candidates) {
+    let timeframe = publicationTimeframe(candidate);
+    if (timeframe === 'filtered' || (!explicit && candidates.size > 1 && timeframe === 'other')) {
+      inspected.set(id, 'variant');
+      missingDetails.delete(id);
       continue;
     }
 
@@ -300,16 +313,19 @@ async function findDefaultMetric(
     let detail: PulseExactMetric | undefined;
     if (!explicit || timeframe === 'incomplete') {
       if (reads >= DEFAULT_METRIC_DETAILS_PER_POLL) {
-        if (missingDetail) throw missingDetail;
-        return null;
+        // Later list rows can still exclude a previously missing candidate.
+        deferred = true;
+        continue;
       }
       reads++;
+      // Reinsert a repeated miss at the end so polling reports the latest provider diagnostic.
+      missingDetails.delete(id);
       try {
         detail = await getPulseMetric(session, id);
       } catch (error) {
         if (!(error instanceof TableauError && error.kind === 'http' && error.status === 404)) throw error;
         // One listed metric can lag behind the others. Retry it after checking the rest.
-        missingDetail = error;
+        missingDetails.set(id, error);
         inspected.set(id, 'checked');
         continue;
       }
@@ -327,7 +343,7 @@ async function findDefaultMetric(
       continue;
     }
     if (timeframe === 'other') {
-      if (!confirmed && candidates.length > 1) {
+      if (!confirmed && candidates.size > 1) {
         inspected.set(id, 'variant');
         continue;
       }
@@ -340,8 +356,9 @@ async function findDefaultMetric(
     inspected.set(id, 'checked');
   }
   // Keep scan progress across the read limit, then refresh unresolved candidates.
-  for (const [id, state] of inspected) if (state === 'checked') inspected.set(id, 'pending');
-  if (missingDetail) throw missingDetail;
+  if (!deferred) {
+    for (const [id, state] of inspected) if (state === 'checked') inspected.set(id, 'pending');
+  }
   return null;
 }
 
