@@ -36,6 +36,38 @@ test('a targeted read cannot attribute a follower from another metric to the req
   assert.equal(state.availabilityByMetricId.metric?.relationshipStatus, 'unavailable');
 });
 
+test('a malformed continuation cannot leave a conflicting subscription confirmed', async () => {
+  globalThis.fetch = async input => {
+    const params = new URL(String(input)).searchParams;
+    if (!params.has('metric_id')) return Response.json({ subscriptions: [] });
+    return Response.json(params.has('page_token')
+      ? { subscriptions: [{ id: 's', follower: { user_id: null } }] }
+      : { subscriptions: [{ id: 's', follower: { user_id: session.userId } }], next_page_token: 'last' });
+  };
+  const state = await getFollowState(session, session.userId, [], ['metric'], { detail: true });
+  assert.equal(state.userFollowsByMetricId.metric, undefined);
+  assert.ok(state.errors.length);
+});
+
+test('one provider row keeps its claimed IDs together at the site scan limit', async () => {
+  globalThis.fetch = async input => {
+    const params = new URL(String(input)).searchParams;
+    if (params.has('metric_id')) {
+      if (params.has('page_token')) return Response.json({}, { status: 403 });
+      return Response.json({ subscriptions: [{ id: 'shared', follower: { user_id: session.userId } }], next_page_token: 'last' });
+    }
+    const page = Number(params.get('page_token') ?? 0);
+    const subscriptions = Array.from({ length: 100 }, (_, i) => ({
+      id: `s-${page}-${i}`, metric_id: 'metric', follower: { user_id: `user-${page}-${i}` },
+      ...(page === 19 && i === 99 ? { subscription_id: 'shared' } : {}),
+    }));
+    return Response.json({ subscriptions, ...(page < 19 ? { next_page_token: String(page + 1) } : {}) });
+  };
+  const state = await getFollowState(session, session.userId, [], ['metric'], { detail: true, continueCoverage: true });
+  assert.equal(state.userFollowsByMetricId.metric, undefined);
+  assert.ok(state.userFollowerIdsByMetricId.metric?.includes('user-0-0'));
+});
+
 test('a display name does not resolve an unknown follower type', async () => {
   globalThis.fetch = async () => Response.json({
     subscriptions: [{ follower: { id: 'recipient-a', name: 'Sales' } }],
@@ -102,7 +134,7 @@ for (const [scenario, rows] of Object.entries({
   ],
   'overlapping subscription ID aliases': [
     { id: 'a', subscription_id: 'shared', follower: { user_id: 'recipient-a' } },
-    { id: 'b', follower: { user_id: 'recipient-b' } },
+    { id: 'b', kind: 'subscription', user_id: null, user: { id: 'recipient-b' } },
     { subscription: { id: 'shared', follower: { group_id: 'recipient-c' } } },
   ],
   'repeated subscription ID with an empty alias': [

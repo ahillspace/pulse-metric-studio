@@ -317,7 +317,7 @@ async function findDefaultMetric(
 class UnexpectedDefaultMetricError extends Error {}
 
 /** A successful HTTP read with an unusable provider contract cannot establish pending visibility. */
-class PulseContractError extends TableauError {
+export class PulseContractError extends TableauError {
   constructor(message: string, body = '') { super(message, 502, body); }
 }
 
@@ -530,10 +530,17 @@ export interface SubscriptionRecord {
   };
 }
 
-export function normalizeSubscriptionEnvelope(data: unknown, expectedMetricId?: string): SubscriptionRecord[] {
+// Limits count Tableau rows. Keep competing claims together until all pages
+// for one metric can be reconciled.
+type SubscriptionRow = SubscriptionRecord & { otherClaims?: SubscriptionRecord[] };
+
+export function normalizeSubscriptionEnvelope(data: unknown, expectedMetricId?: string): SubscriptionRow[] {
   const records = subscriptionRows(data);
   if (records instanceof PulseContractError) throw records;
-  return records.flatMap((record, index) => normalizeSubscriptionRecord(record, index, expectedMetricId));
+  return records.map((record, index) => {
+    const [first, ...otherClaims] = normalizeSubscriptionRecord(record, index, expectedMetricId);
+    return otherClaims.length ? { ...first!, otherClaims } : first!;
+  });
 }
 
 /** A write response can confirm individual recipients even when another row is unusable. */
@@ -557,7 +564,7 @@ function subscriptionConfirmations(data: unknown, metricId: string): { records: 
   return { records: reconcileSubscriptionFollowers(trusted), diagnostic };
 }
 
-export interface SubscriptionPage { subscriptions: SubscriptionRecord[]; nextPageToken: string | null }
+export interface SubscriptionPage { subscriptions: SubscriptionRow[]; nextPageToken: string | null }
 export async function listSubscriptionPage(session: TableauSession, input: { metricId?: string; userId?: string; pageToken?: string }): Promise<SubscriptionPage> {
   const query = new URLSearchParams({ page_size: '100' });
   if (input.metricId) query.set('metric_id', input.metricId);
@@ -585,6 +592,7 @@ export async function listSubscriptionsForMetric(session: TableauSession, metric
   let pageToken: string | undefined;
   for (let page = 0; page < 20; page++) {
     const result = await listSubscriptionPage(session, { metricId, pageToken });
+    if (subscriptions.length + result.subscriptions.length > 2000) throw new SubscriptionInventoryLimitError('record');
     subscriptions.push(...result.subscriptions);
     logTableauEvent({ event: 'tableau.subscriptions_page', metricId, page: page + 1, recordCount: result.subscriptions.length, hasNextPage: Boolean(result.nextPageToken) });
     if (!result.nextPageToken) return reconcileSubscriptionFollowers(subscriptions);
@@ -939,10 +947,10 @@ function subscriptionLeaf(value: unknown, label: string): unknown[] | PulseContr
 
 // One subscription identifies one recipient across all pages of a metric.
 // Work on copies so combining incomplete reads never changes cached evidence.
-export function reconcileSubscriptionFollowers(records: SubscriptionRecord[]): SubscriptionRecord[] {
+export function reconcileSubscriptionFollowers(records: SubscriptionRow[]): SubscriptionRecord[] {
   const seen = new Map<string, SubscriptionRecord>();
   const result: SubscriptionRecord[] = [];
-  for (const record of records) {
+  for (const record of records.flatMap(({ otherClaims, ...first }) => otherClaims ? [first, ...otherClaims] : [first])) {
     const { id, follower } = record;
     if (!id) {
       result.push(record);
@@ -1051,7 +1059,7 @@ function hasDirectFollowerIdentity(record: Record<string, unknown>): boolean {
     'userId',
     'group_id',
     'groupId',
-  ].some((key) => Object.hasOwn(record, key));
+  ].some((key) => record[key] != null || (Object.hasOwn(record, key) && record.luid != null));
 }
 
 function unsupportedContract(label: string, data: unknown): PulseContractError {

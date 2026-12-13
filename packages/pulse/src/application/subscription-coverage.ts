@@ -1,6 +1,6 @@
 import { getSessionContext, isSessionCurrent, TableauError, type TableauSession } from '@pulse-metric-studio/core';
 import { PULSE_FOLLOW_DETAIL_BATCH_LIMIT } from '@pulse-metric-studio/shared';
-import { reconcileSubscriptionFollowers, type FollowerCountBatchResult, type SubscriptionRecord } from '../pulse/pulse-client.js';
+import { PulseContractError, reconcileSubscriptionFollowers, type FollowerCountBatchResult, type SubscriptionRecord } from '../pulse/pulse-client.js';
 import type { SubscriptionDependencies } from './registry-dependencies.js';
 import { getInventoryView } from './inventory-snapshots.js';
 import { PulseApplicationError } from './errors.js';
@@ -213,7 +213,7 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
     })().finally(() => { target.pending = undefined; });
     return target.pending;
   }
-  const positives = (metricId: string) => view!.invalidated.has(metricId) ? [] : view!.site.records.filter(record => record.metricId === metricId);
+  const positives = (metricId: string) => view!.invalidated.has(metricId) || view!.site.error instanceof PulseContractError ? [] : view!.site.records.filter(record => record.metricId === metricId);
   // A new count, mutation, or refresh may discard a target while its page is in flight.
   const chosen = new Map<string, TargetCoverage>();
   if (!view.discovered) {
@@ -256,7 +256,10 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
     }
     // Reconcile both bounded reads, giving direct evidence priority over site
     // discovery when only part of the result fits.
-    const records = reconcileSubscriptionFollowers(target.complete ? target.records : [...target.records, ...positives(metricId)]).slice(0, 2000);
+    // A malformed page can dispute an earlier row. Ordinary read failures still
+    // allow partial positives from prior pages.
+    const records = target.error instanceof PulseContractError ? []
+      : reconcileSubscriptionFollowers(target.complete ? target.records : [...target.records, ...positives(metricId)]).slice(0, 2000);
     const hasEvidence = target.complete || records.length > 0;
     const canLoadMore = !target.complete && !target.terminal && target.pages < 20 && target.scanned < 2000;
     entries.push({ metricId, subscriptions: hasEvidence ? records : null, complete: target.complete, canLoadMore, ...(!target.complete ? { diagnostic: { message: target.error instanceof Error ? target.error.message : MORE_FOLLOWERS } } : {}) });
