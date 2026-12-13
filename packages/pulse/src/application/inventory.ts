@@ -61,7 +61,7 @@ export async function getExistingMetrics(
       : await withTableauOperation('inventory', () => dependencies.listDefinitions(session));
   const failures: InventoryFailure[] = [];
   let metricsTruncated = false;
-  const matching: PulseDefinition[] = [];
+  const matching = new Map<string, PulseDefinition>();
   for (const [index, candidate] of inventory.definitions.entries()) {
     const inventoryId = `inventory-record-${index + 1}`;
     if (!isRecord(candidate)) {
@@ -108,15 +108,13 @@ export async function getExistingMetrics(
       });
       continue;
     }
-    if (definitionDatasourceLuid === datasourceLuid) matching.push(definition);
+    if (definitionDatasourceLuid === datasourceLuid && !matching.has(definitionId)) matching.set(definitionId, definition);
   }
 
   const nodes = await mapWithConcurrency(
-    matching,
+    [...matching],
     PROVIDER_CONCURRENCY,
-    async (definition) => {
-      const definitionId = String(definition.metadata?.id ?? '').trim();
-      if (!definitionId) return null;
+    async ([definitionId, definition]) => {
       let listed: Awaited<
         ReturnType<InventoryDependencies['listMetrics']>
       >;
@@ -144,7 +142,10 @@ export async function getExistingMetrics(
       const incomplete = !Array.isArray(listed) && listed.truncated;
       if (!Array.isArray(listed) && incomplete) {
         metricsTruncated = true;
-        failures.push({ definitionId, stage: 'list_metrics', diagnostic: listed.diagnostic ?? { message: 'Pulse metric inventory is incomplete.' } });
+        const diagnostic = listed.diagnostic ?? { message: 'Pulse metric inventory is incomplete.' };
+        if (listed.conflictingMetricIds?.length) {
+          for (const metricId of listed.conflictingMetricIds) failures.push({ definitionId, metricId, stage: 'list_metrics', diagnostic });
+        } else failures.push({ definitionId, stage: 'list_metrics', diagnostic });
       }
 
       const variants = await mapWithConcurrency(
@@ -226,7 +227,7 @@ export async function getExistingMetrics(
   );
 
   return {
-    definitions: nodes.filter((node): node is DefinitionNode => node !== null),
+    definitions: nodes,
     totalScanned: inventory.definitions.length,
     truncated: inventory.truncated || metricsTruncated,
     failures: failures.sort(compareInventoryFailures),

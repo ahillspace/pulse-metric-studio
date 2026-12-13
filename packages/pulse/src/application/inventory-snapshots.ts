@@ -57,7 +57,12 @@ function omitAmbiguousMetrics(inventory: PulseInventoryResponse, facts: Map<stri
     ownerById.set(metricId, definitionId);
   }
   // A patch cannot resolve competing claims omitted from the same inventory view.
-  for (const { metricId, definitionId } of inventory.failures) if (metricId) claim(metricId, definitionId);
+  for (const { metricId, definitionId, stage } of inventory.failures) {
+    if (!metricId) continue;
+    claim(metricId, definitionId);
+    // A metric-specific listing failure records a conflict within that definition.
+    if (stage === 'list_metrics') ambiguous.add(metricId);
+  }
   const alreadyReported = new Set(ambiguous);
   for (const { definitionId, metrics } of inventory.definitions) {
     for (const { metricId } of metrics) claim(metricId, definitionId);
@@ -178,13 +183,14 @@ export function patchPulseInventory(session: TableauSession, owner: PulseDraftCo
     const source = [...base.facts.values()].find(fact => fact.definition.metadata?.id === upsert.definitionId);
     if (source && inventory.definitions.some(definition => definition.definitionId === upsert.definitionId)) facts.set(upsert.metric.metricId, { definition: structuredClone(source.definition), metric: { id: upsert.metric.metricId, definition_id: upsert.definitionId, specification: structuredClone(upsert.metric.specification), ...(upsert.metric.isDefault === null ? {} : { is_default: upsert.metric.isDefault }) }, acquiredAt: source.acquiredAt });
   }
-  if (changes.upserts.length) omitAmbiguousMetrics(inventory, facts, changes);
   inventory.snapshotId = randomUUID(); inventory.revision = ++state.revision;
   inventory.viewId ??= randomUUID();
   const sequence = ++state.sequence;
   for (const id of changes.removedMetricIds) state.deletedMetrics.set(id, sequence);
   for (const id of changes.removedDefinitionIds) state.deletedDefinitions.set(id, sequence);
+  // Pending reads must replay all claims, including conflicting rows omitted from the receipt.
   state.journal.push({ sequence, changes: structuredClone(changes) });
+  if (changes.upserts.length) omitAmbiguousMetrics(inventory, facts, changes);
   pruneJournal(state);
   // This journal lives only for the active owner, with snapshots bounded independently.
   const snapshot = { ...latest, inventory, facts }; state.latest = snapshot; retain(session, snapshot);

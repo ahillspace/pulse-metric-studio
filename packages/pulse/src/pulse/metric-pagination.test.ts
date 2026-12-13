@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 import { clearSession, setSession, type TableauSession } from '@pulse-metric-studio/core';
-import { listMetricsForDefinition, listMetricsInventory } from './pulse-client.js';
+import { listMetricsForDefinition, listMetricsInventory, resolveDefaultMetricId } from './pulse-client.js';
 import { clearInventoryCache } from '../application/inventory.js';
 import { getInventorySourceFacts, getPulseInventorySnapshot, loadPulseInventory, patchPulseInventory } from '../application/inventory-snapshots.js';
 import { PulseDeletionService } from '../application/deletion.js';
@@ -49,26 +49,33 @@ test('a missing advertised metric page is retained as partial deletion authority
   assert.equal(reviewReads, 0);
 });
 
-async function loadInventoryWithDuplicateOwners() {
-  const context = { connectionId: 'connection', serverUrl: session.serverUrl, siteId: session.siteId, datasourceLuid: 'datasource' };
+const context = { connectionId: 'connection', serverUrl: session.serverUrl, siteId: session.siteId, datasourceLuid: 'datasource' };
+
+function mockDefinitionLists(list: (definitionId: string, nextPage: boolean) => Response, ids = ['first', 'second', 'other']) {
   globalThis.fetch = async (input) => {
-    const path = new URL(String(input)).pathname;
-    if (path.endsWith('/definitions')) return Response.json({
-      definitions: ['first', 'second', 'other'].map(id => ({ metadata: { id }, specification: { datasource: { id: 'datasource' } } })),
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/definitions')) return Response.json({
+      definitions: ids.map(id => ({ metadata: { id }, specification: { datasource: { id: 'datasource' } } })),
     });
-    const definitionId = path.match(/definitions\/(\w+)\/metrics$/)?.[1];
+    const definitionId = url.pathname.match(/definitions\/(\w+)\/metrics$/)?.[1];
     assert.ok(definitionId);
+    return list(definitionId, url.searchParams.has('page_token'));
+  };
+}
+
+function loadInventoryWithDuplicateOwners() {
+  mockDefinitionLists(definitionId => {
     const metric = { definition_id: definitionId, specification: { filters: [] }, is_default: false };
     return Response.json({ metrics: [
       { ...metric, id: `variant-${definitionId}` },
       ...(definitionId === 'other' ? [] : [{ ...metric, id: 'duplicate', is_default: definitionId === 'second' }]),
     ] });
-  };
-  return { context, inventory: await loadPulseInventory(session, 'datasource') };
+  });
+  return loadPulseInventory(session, 'datasource');
 }
 
 test('a metric listed under different definitions cannot authorize individual deletion', async () => {
-  const { context, inventory: { snapshotId, definitions, failures } } = await loadInventoryWithDuplicateOwners();
+  const { snapshotId, definitions, failures } = await loadInventoryWithDuplicateOwners();
   const service = new PulseDeletionService();
   const request = { context, snapshotId, definitionIds: [], metricIds: ['duplicate'], allowIncompleteInventory: true };
   await assert.rejects(service.preview(request), { code: 'delete_selection_unavailable' });
@@ -87,7 +94,7 @@ test('a metric listed under different definitions cannot authorize individual de
 });
 
 test('a local upsert cannot introduce or restore a conflicting metric ID', async () => {
-  const { context, inventory } = await loadInventoryWithDuplicateOwners();
+  const inventory = await loadInventoryWithDuplicateOwners();
   const variant = inventory.definitions[0]!.metrics[0]!;
   const patch = patchPulseInventory(session, context, inventory.snapshotId, {
     upserts: [
@@ -106,6 +113,72 @@ test('a local upsert cannot introduce or restore a conflicting metric ID', async
       context, snapshotId: patch.snapshotId, definitionIds: [], metricIds: [id], allowIncompleteInventory: true,
     }), { code: 'delete_selection_unavailable' });
   }
+});
+
+for (const source of ['another definition', 'a local update'] as const) {
+  test(`a conflicting ID omitted by pagination cannot return through ${source}`, async () => {
+    mockDefinitionLists((definitionId, nextPage) => {
+      const metric = { definition_id: definitionId, specification: { filters: [] }, is_default: false };
+      const duplicate = { ...metric, id: 'duplicate' };
+      if (nextPage) return Response.json({ metrics: [{ ...duplicate, is_default: true }] });
+      if (definitionId === 'first') return Response.json({ metrics: [duplicate, { ...metric, id: 'safe' }], next_page_token: 'next' });
+      return Response.json({ metrics: definitionId === 'second' && source === 'another definition' ? [duplicate] : [] });
+    });
+    const inventory = await loadPulseInventory(session, 'datasource');
+    const safe = inventory.definitions[0]!.metrics[0]!;
+    assert.equal(safe.metricId, 'safe');
+    const snapshotId = source === 'another definition' ? inventory.snapshotId : patchPulseInventory(session, context, inventory.snapshotId, {
+      upserts: [{ definitionId: 'first', metric: { ...safe, metricId: 'duplicate' } }],
+      removedMetricIds: [], removedDefinitionIds: [],
+    })!.snapshotId;
+    await assert.rejects(new PulseDeletionService().preview({
+      context, snapshotId, definitionIds: [], metricIds: ['duplicate'], allowIncompleteInventory: true,
+    }), { code: 'delete_selection_unavailable' });
+    assert.equal(getInventorySourceFacts(session, snapshotId, ['duplicate']).facts.size, 0);
+  });
+}
+
+test('a refresh already in flight preserves a conflicting local claim until a clean refresh', async () => {
+  mockDefinitionLists(definitionId => Response.json({
+    metrics: [{ id: definitionId, definition_id: definitionId, specification: { filters: [] }, is_default: false }],
+  }));
+  const base = await loadPulseInventory(session, 'datasource');
+  const pending = loadPulseInventory(session, 'datasource', { refresh: true });
+  const patch = patchPulseInventory(session, context, base.snapshotId, {
+    upserts: [{ definitionId: 'second', metric: base.definitions[0]!.metrics[0]! }],
+    removedMetricIds: [], removedDefinitionIds: [],
+  })!;
+  assert.deepEqual(patch.upserts, []);
+  const request = { context, definitionIds: [], metricIds: ['first'], allowIncompleteInventory: true };
+  const deletion = new PulseDeletionService();
+  await assert.rejects(deletion.preview({ ...request, snapshotId: (await pending).snapshotId }), { code: 'delete_selection_unavailable' });
+  const fresh = await loadPulseInventory(session, 'datasource', { refresh: true });
+  assert.equal((await deletion.preview({ ...request, snapshotId: fresh.snapshotId })).targets[0]!.definitionId, 'first');
+});
+
+test('a repeated definition uses a single metric listing and retains its valid rows', async () => {
+  let calls = 0;
+  mockDefinitionLists(definitionId => Response.json({ metrics: [
+    { id: 'duplicate', definition_id: definitionId, is_default: ++calls === 2, specification: { filters: [] } },
+  ] }), ['first', 'first']);
+  const { definitions } = await loadPulseInventory(session, 'datasource');
+  assert.equal(calls, 1);
+  assert.deepEqual(definitions.map(node => node.metrics.map(row => row.metricId)), [['duplicate']]);
+});
+
+test('a later provider failure cannot turn a known pagination conflict into a retry', async () => {
+  let reads = 0;
+  globalThis.fetch = async input => {
+    reads++;
+    const page = new URL(String(input)).searchParams.get('page_token');
+    if (page === 'last') return Response.json({ error: { summary: 'Unavailable' } }, { status: 503 });
+    return Response.json({ metrics: [{ id: 'A', is_default: !!page }], next_page_token: page ? 'last' : 'next' });
+  };
+  await assert.rejects(resolveDefaultMetricId(session, 'first', 2), /conflicting/i);
+  assert.equal(reads, 3);
+  const partial = await listMetricsInventory(session, 'first');
+  assert.equal(partial.diagnostic?.status, 503);
+  assert.deepEqual(partial.conflictingMetricIds, ['A']);
 });
 
 for (const scenario of ['failure', 'repeat', 'malformed', 'page-limit', 'item-limit'] as const) {

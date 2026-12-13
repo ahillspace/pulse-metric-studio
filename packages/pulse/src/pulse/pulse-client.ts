@@ -48,6 +48,7 @@ export interface PulseMetricInventory {
   metrics: PulseExactMetric[];
   truncated: boolean;
   diagnostic?: PulseProviderDiagnostic;
+  conflictingMetricIds?: string[];
   /** Preserve a terminal local limit while retaining a useful partial prefix for inventory views. */
   responseSizeExceeded?: true;
 }
@@ -117,6 +118,8 @@ function inventorySpecifications(metric: PulseExactMetric) {
   return [specification === undefined ? alternate : specification, alternate === undefined ? specification : alternate];
 }
 
+const METRIC_CONFLICT = 'Pulse metric inventory contains conflicting records for the same metric.';
+
 export async function listMetricsInventory(
   session: TableauSession,
   definitionId: string,
@@ -124,13 +127,18 @@ export async function listMetricsInventory(
 ): Promise<PulseMetricInventory> {
   // Keep ambiguous IDs in the page and item accounting, but never return either row.
   const metrics = new Map<string, PulseExactMetric | null>();
+  const conflictingMetricIds: string[] = [];
   const retained = () => [...metrics.values()].filter(metric => metric !== null);
   const tokens = new Set<string>();
   const maxPages = Math.max(1, Math.trunc(limits.maxPages ?? 200));
   const maxItems = Math.max(1, Math.trunc(limits.maxItems ?? 100000));
   let token = '';
   let advertisedTotal = 0;
-  const partial = (message: string): PulseMetricInventory => ({ metrics: retained(), truncated: true, diagnostic: { message } });
+  const partial = (reason: string | PulseProviderDiagnostic): PulseMetricInventory => ({
+    metrics: retained(), truncated: true,
+    diagnostic: typeof reason === 'string' ? { message: reason } : reason,
+    ...(conflictingMetricIds.length ? { conflictingMetricIds } : {}),
+  });
   for (let page = 0; page < maxPages; page++) {
     let data: unknown;
     try {
@@ -139,7 +147,7 @@ export async function listMetricsInventory(
       data = await getJson<unknown>(session, `${PULSE}/definitions/${encodeURIComponent(definitionId)}/metrics?${query}`);
     } catch (error) {
       if ((error instanceof TableauError && error.kind === 'auth') || page === 0) throw error;
-      return { metrics: retained(), truncated: true, diagnostic: boundedProviderDiagnostic(error), ...(error instanceof TableauResponseSizeError ? { responseSizeExceeded: true as const } : {}) };
+      return { ...partial(boundedProviderDiagnostic(error)), ...(error instanceof TableauResponseSizeError ? { responseSizeExceeded: true as const } : {}) };
     }
     if (!isRecord(data) || !Array.isArray(data.metrics)) return partial('Pulse metric inventory page requires a metrics array.');
     if (data.total_available !== undefined) {
@@ -161,6 +169,7 @@ export async function listMetricsInventory(
           || previous.is_default !== record.is_default
           || !isDeepStrictEqual(inventorySpecifications(previous), inventorySpecifications(record))) {
           metrics.set(id, null);
+          conflictingMetricIds.push(id);
           progressed = true;
         }
         continue;
@@ -171,14 +180,11 @@ export async function listMetricsInventory(
     }
     const next = data.next_page_token;
     if (next === undefined || next === null || next === '') {
-      const rows = retained();
-      if (rows.length !== metrics.size) {
-        return { metrics: rows, truncated: true, diagnostic: { message: 'Pulse metric inventory contains conflicting records for the same metric.' } };
-      }
+      if (conflictingMetricIds.length) return partial(METRIC_CONFLICT);
       if (advertisedTotal > metrics.size)
         return partial('Pulse metric inventory ended before its advertised total or has an invalid total.');
       // Exhaustion of the continuation protocol establishes completion, even when no total is supplied.
-      return { metrics: rows, truncated: false };
+      return { metrics: retained(), truncated: false };
     }
     if (typeof next !== 'string' || !next.trim() || tokens.has(next) || !progressed)
       return partial('Pulse metric inventory has an invalid or repeated continuation.');
@@ -192,6 +198,7 @@ export async function listMetricsInventory(
 export async function listMetricsForDefinition(session: TableauSession, definitionId: string): Promise<PulseExactMetric[]> {
   const inventory = await listMetricsInventory(session, definitionId);
   if (inventory.truncated) {
+    if (inventory.conflictingMetricIds?.length) throw new PulseContractError(METRIC_CONFLICT);
     if (inventory.responseSizeExceeded) throw new TableauResponseSizeError();
     const diagnostic = inventory.diagnostic;
     if (diagnostic?.status !== undefined)
