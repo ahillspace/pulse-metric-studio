@@ -28,7 +28,7 @@ export function PublishSection({
   );
   if (!entry || (session && entry.publicationOwner && sessionOwnerKey(entry.publicationOwner) !== sessionOwnerKey(session))) return null;
   const connected = contextMatches(entry.record.context, session);
-  const preview = entry.preview;
+  const preview = entry.preview?.hidden ? null : entry.preview;
   const hasSelection =
     Object.values(entry.document.metrics).some((metric) => metric.active) &&
     Object.values(entry.document.slicers).some((slicer) => slicer.active);
@@ -66,7 +66,7 @@ export function PublishSection({
                 disabled={
                   entry.previewBusy ||
                   entry.publishBusy ||
-                  (unconfirmed && !preview) ||
+                  (unconfirmed && !entry.preview) ||
                   (!unconfirmed && (!connected || groupUnavailable || !hasSelection || entry.saveStatus === "conflict"))
                 }
                 onClick={() => void useAuthor.getState().reviewPublication()}
@@ -93,7 +93,7 @@ export function PublishSection({
         {entry.pendingPublication && !preview && <>
           <p role="status">{entry.publishNotice ?? "Check the saved publication request for its result."}</p>
           <JobProgress job={entry.publishJob} onCancel={() => void useAuthor.getState().cancelPublish()} />
-          {recoveryActions}
+          {!entry.preview && recoveryActions}
         </>}
         {receipt && !entry.pendingPublication && !entry.receiptOpen && !preview && <button className="btn" onClick={() => useAuthor.getState().showReceipt()}>Last publication results</button>}
         {receipt && entry.receiptOpen && visible && (
@@ -108,7 +108,7 @@ export function PublishSection({
           />
         )}
       </div>
-      {preview && visible && entry.publicationRecovery !== "hidden" && (
+      {preview && visible && (
         <Modal
           title={unconfirmed ? "Unconfirmed publication" : "Review publication"}
           onClose={

@@ -14,6 +14,7 @@ import {
 import {
   createAuthorController,
   activeEditor,
+  canRetryPublication,
   proposalIsStale,
   previewIsStale,
 } from "./controller";
@@ -1414,6 +1415,41 @@ test("a competing editor recovers the publication that won preparation for this 
   assert.deepEqual(readIds, [undefined, undefined]);
   assert.deepEqual(activeEditor(store.getState())?.pendingPublication, winner.request);
 });
+
+for (const fingerprint of ["other", "reviewed"]) {
+  test(`a delayed review cannot authorize another editor's prepared command with fingerprint ${fingerprint}`, async (t) => {
+    const started = deferred<void>();
+    const release = deferred<void>();
+    let winner: PulsePublicationAttempt | null = null;
+    const { store, transport } = fixture({
+      readPublication: async (draftId: string) => draftId === "a" ? winner : null,
+    });
+    t.after(() => store.getState().dispose());
+    const preview = transport.preview;
+    transport.preview = async (id, revision) => {
+      started.resolve();
+      await release.promise;
+      return preview(id, revision);
+    };
+    const publish = t.mock.method(transport, "publish");
+    await store.getState().openDraft("a");
+    const reviewing = store.getState().reviewPublication();
+    await started.promise;
+    await store.getState().openDraft("b");
+    winner = { draftId: "a", state: "prepared", request: {
+      commandId: crypto.randomUUID(), expectedRevision: 1, previewFingerprint: fingerprint,
+    } };
+    await store.getState().openDraft("a");
+    release.resolve();
+    await reviewing;
+    const entry = activeEditor(store.getState())!;
+    assert.deepEqual(entry.pendingPublication, winner.request);
+    assert.equal(canRetryPublication(entry), false);
+    assert.equal(entry.preview, null);
+    await store.getState().publishReviewed("retry");
+    assert.equal(publish.mock.callCount(), 0);
+  });
+}
 
 test("a running publication from another editor cannot inherit this editor's preview", async (t) => {
   let winner: PulsePublicationAttempt | null = null;

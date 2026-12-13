@@ -5,7 +5,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { PULSE_TEXT_LIMITS, type PulsePublicationAttempt } from "@pulse-metric-studio/shared";
-import { catalog, draft, receipt, session } from "../testing/fixtures";
+import { catalog, deferred, draft, receipt, session } from "../testing/fixtures";
 import { pulseApi } from "../api/client";
 import { PublishSection } from "../components/PublishSection";
 import { ChatPanel } from "../components/ChatPanel";
@@ -41,6 +41,7 @@ test("checking an unconfirmed result reads the saved attempt and only an explici
   const record = draft();
   const writes: string[] = [], reads: string[] = [];
   let saved: PulsePublicationAttempt | null = null;
+  const finished = deferred<ReturnType<typeof receipt>>();
   const local = createAuthorController({
     ...pulseApi,
     readDraft: async () => record,
@@ -53,6 +54,10 @@ test("checking an unconfirmed result reads the saved attempt and only an explici
     readPublication: async (_draftId, _owner, commandId) => {
       if (commandId) reads.push(commandId);
       return saved;
+    },
+    watchPublication: async (id, _owner, observe) => {
+      observe({ id, kind: "publish", state: "running", total: 3, completed: 1, throttled: true, retryAt: 60000, serverTime: 0, stopReason: null });
+      return finished.promise;
     },
     publish: async (_id, { commandId }) => {
       writes.push(commandId);
@@ -79,13 +84,28 @@ test("checking an unconfirmed result reads the saved attempt and only an explici
   assert.match(JSON.stringify(view!.toJSON()), /Retrying can create/);
   await click("Close dialog");
   assert.equal(view!.root.findAllByProps({ role: "dialog" }).length, 0);
+  await act(async () => { await local.getState().openDraft(record.id, true); });
+  assert.equal(view!.root.findAllByProps({ role: "dialog" }).length, 0, "reloading the saved attempt keeps the review closed");
   await act(async () => { await local.getState().reviewPublication(); });
+  assert.equal(view!.root.findAllByProps({ role: "dialog" }).length, 1, "Review submission reopens the review");
   await click("Check publication result");
   await click("Retry publication");
   assert.deepEqual(writes, [writes[0], writes[0]]);
   assert.equal(local.getState().entries.a.pendingPublication?.commandId, writes[0], "the original request is still running");
   assert.equal(view!.root.findAllByProps({ "aria-label": "Retry publication" }).length, 0);
   await click("Close dialog");
+
+  const request = local.getState().entries.a.pendingPublication!;
+  saved = { draftId: record.id, request, state: "admitted", jobId: request.commandId,
+    receipt: { ...receipt(request.commandId), publishing: true, finishedAt: null } };
+  let recovery: Promise<void>;
+  await act(async () => { recovery = local.getState().openDraft(record.id); });
+  assert.equal(view!.root.findAllByProps({ role: "dialog" }).length, 0, "monitoring a running job leaves the dialog closed");
+  assert.match(JSON.stringify(view!.toJSON()), /Cancel remaining/);
+  await act(async () => { finished.resolve(receipt(request.commandId)); await recovery; });
+  assert.equal(view!.root.findAllByProps({ role: "dialog" }).length, 0, "a background result does not interrupt the editor");
+  assert.match(JSON.stringify(view!.toJSON()), /Last publication results/);
+  assert.equal(writes.length, 2);
 });
 
 test("oversized assistant text stays editable and blocks both Send and form submission", async (t) => {
