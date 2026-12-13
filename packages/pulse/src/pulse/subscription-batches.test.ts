@@ -49,7 +49,44 @@ test('a malformed continuation cannot leave a conflicting subscription confirmed
   assert.ok(state.errors.length);
 });
 
-test('one provider row keeps its claimed IDs together at the site scan limit', async () => {
+test('an invalid continuation cannot revive a conflicting subscription on retry', async () => {
+  let attempts = 0;
+  globalThis.fetch = async input => {
+    const params = new URL(String(input)).searchParams;
+    if (!params.has('metric_id')) return Response.json({ subscriptions: [] });
+    if (!params.has('page_token')) return Response.json({
+      subscriptions: [{ id: 's', follower: { user_id: session.userId } }], next_page_token: 'last',
+    });
+    if (++attempts > 1) return Response.json({}, { status: 403 });
+    return Response.json({ subscriptions: [{ id: 's', follower: { group_id: 'g' } }], next_page_token: {} });
+  };
+  for (const continueCoverage of [false, true]) {
+    const state = await getFollowState(session, session.userId, [], ['metric'], { detail: true, continueCoverage });
+    assert.equal(state.userFollowsByMetricId.metric, undefined);
+  }
+});
+
+test('only raw rows within the scan limit can establish positives', async () => {
+  for (const overflow of [false, true]) {
+    globalThis.fetch = async input => {
+      const params = new URL(String(input)).searchParams;
+      if (!params.has('metric_id')) return Response.json({ subscriptions: [] });
+      const page = Number(params.get('page_token') ?? 0);
+      return Response.json({
+        subscriptions: Array.from({ length: overflow && page === 19 ? 101 : 100 }, (_, i) => ({
+          id: overflow && page === 0 && i === 1 ? '0-0' : `${page}-${i}`,
+          ...(page === 0 && i === 0 && !overflow ? { subscription_id: 'other-id' } : {}),
+          follower: { user_id: page === 19 && i === (overflow ? 100 : 99) ? session.userId : 'another' },
+        })),
+        ...(page < 19 ? { next_page_token: String(page + 1) } : {}),
+      });
+    };
+    const state = await getFollowState(session, session.userId, [], ['metric'], { detail: true, refresh: true });
+    assert.equal(state.userFollowsByMetricId.metric, overflow ? undefined : true);
+  }
+});
+
+for (const extra of [0, 1]) test(`a boundary row keeps its claimed IDs together at the site scan limit plus ${extra}`, async () => {
   globalThis.fetch = async input => {
     const params = new URL(String(input)).searchParams;
     if (params.has('metric_id')) {
@@ -57,9 +94,9 @@ test('one provider row keeps its claimed IDs together at the site scan limit', a
       return Response.json({ subscriptions: [{ id: 'shared', follower: { user_id: session.userId } }], next_page_token: 'last' });
     }
     const page = Number(params.get('page_token') ?? 0);
-    const subscriptions = Array.from({ length: 100 }, (_, i) => ({
+    const subscriptions = Array.from({ length: page === 19 ? 100 + extra : 100 }, (_, i) => ({
       id: `s-${page}-${i}`, metric_id: 'metric', follower: { user_id: `user-${page}-${i}` },
-      ...(page === 19 && i === 99 ? { subscription_id: 'shared' } : {}),
+      ...(page === 19 && i === 99 + extra ? { subscription_id: 'shared' } : {}),
     }));
     return Response.json({ subscriptions, ...(page < 19 ? { next_page_token: String(page + 1) } : {}) });
   };

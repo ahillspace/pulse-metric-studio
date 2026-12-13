@@ -582,11 +582,11 @@ export async function listSubscriptionPage(session: TableauSession, input: { met
   const data = await withTableauOperation('subscriptions', () => getJson<unknown>(session, `${PULSE}/subscriptions?${query}`));
   const subscriptions = normalizeSubscriptionEnvelope(data, input.metricId);
   const next = isRecord(data) ? data.next_page_token : undefined;
-  if (next !== undefined && next !== '' && (typeof next !== 'string' || !next.trim())) throw new TableauError('Pulse follower inventory has an invalid continuation.', 502);
+  if (next !== undefined && next !== '' && (typeof next !== 'string' || !next.trim())) throw new PulseContractError('Pulse follower inventory has an invalid continuation.');
   if (input.metricId && subscriptions.some(record => record.metricId && record.metricId !== input.metricId)) {
     throw new PulseContractError('Tableau returned a subscription for a different metric.');
   }
-  if (!input.metricId && subscriptions.some(record => !record.metricId)) throw new TableauError('Site subscriptions require metric identifiers.', 502);
+  if (!input.metricId && subscriptions.some(record => !record.metricId)) throw new PulseContractError('Site subscriptions require metric identifiers.');
   return { subscriptions, nextPageToken: typeof next === 'string' && next ? next : null };
 }
 
@@ -605,7 +605,7 @@ export async function listSubscriptionsForMetric(session: TableauSession, metric
     subscriptions.push(...result.subscriptions);
     logTableauEvent({ event: 'tableau.subscriptions_page', metricId, page: page + 1, recordCount: result.subscriptions.length, hasNextPage: Boolean(result.nextPageToken) });
     if (!result.nextPageToken) return reconcileSubscriptionFollowers(subscriptions);
-    if (tokens.has(result.nextPageToken) || !result.subscriptions.length) throw new TableauError('Pulse follower inventory has an invalid continuation.', 502);
+    if (tokens.has(result.nextPageToken) || !result.subscriptions.length) throw new PulseContractError('Pulse follower inventory has an invalid continuation.');
     if (subscriptions.length >= 2000) throw new SubscriptionInventoryLimitError('record');
     tokens.add(result.nextPageToken); pageToken = result.nextPageToken;
   }
@@ -954,28 +954,35 @@ function subscriptionLeaf(value: unknown, label: string): unknown[] | PulseContr
   return unsupportedContract(label, value);
 }
 
-// One subscription identifies one recipient across all pages of a metric.
-// Work on copies so combining incomplete reads never changes cached evidence.
-export function reconcileSubscriptionFollowers(records: SubscriptionRow[]): SubscriptionRecord[] {
-  const seen = new Map<string, SubscriptionRecord>();
-  const result: SubscriptionRecord[] = [];
-  for (const record of records.flatMap(({ otherClaims, ...first }) => otherClaims ? [first, ...otherClaims] : [first])) {
-    const { id, follower } = record;
-    if (!id) {
-      result.push(record);
-      continue;
-    }
-    const prior = seen.get(id);
-    if (!prior) {
-      const first = { ...record };
-      seen.set(id, first);
-      result.push(first);
-    } else if (prior.follower.id !== follower.id || prior.follower.type !== follower.type) {
-      prior.follower = { id: prior.follower.id, type: 'UNKNOWN' };
-      if (prior.follower.id !== follower.id) result.push({ ...record, follower: { id: follower.id, type: 'UNKNOWN' } });
-    }
+// Preserve one result per Tableau row so applying a scan limit cannot split
+// related claims or promote a later row into an earlier duplicate's slot.
+export function reconcileSubscriptionRows(rows: SubscriptionRow[]): SubscriptionRow[] {
+  const first = new Map<string, SubscriptionRecord['follower']>();
+  const disputed = new Set<string>();
+  for (const { id, follower, otherClaims } of rows) {
+    // Extra claims only exist when a single row contradicts itself.
+    for (const claim of otherClaims ?? []) if (claim.id) disputed.add(claim.id);
+    if (!id) continue;
+    const prior = first.get(id);
+    if (!prior) first.set(id, follower);
+    else if (prior.id !== follower.id || prior.type !== follower.type) disputed.add(id);
   }
-  return result;
+  return rows.map(row => row.id && disputed.has(row.id)
+    ? { ...row, follower: { id: row.follower.id, type: 'UNKNOWN' } }
+    : row);
+}
+
+// Mutations need every disputed recipient and only one DELETE per confirmed ID.
+function reconcileSubscriptionFollowers(rows: SubscriptionRow[]): SubscriptionRecord[] {
+  const seen = new Set<string>();
+  return reconcileSubscriptionRows(rows).flatMap(({ otherClaims, ...row }) => {
+    if (otherClaims) return [row, ...otherClaims];
+    if (row.id && row.follower.type !== 'UNKNOWN') {
+      if (seen.has(row.id)) return [];
+      seen.add(row.id);
+    }
+    return [row];
+  });
 }
 
 function subscriptionIdentifiers(record: Record<string, unknown>): Set<string> {

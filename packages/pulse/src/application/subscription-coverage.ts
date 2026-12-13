@@ -1,6 +1,6 @@
 import { getSessionContext, isSessionCurrent, TableauError, type TableauSession } from '@pulse-metric-studio/core';
 import { PULSE_FOLLOW_DETAIL_BATCH_LIMIT } from '@pulse-metric-studio/shared';
-import { PulseContractError, reconcileSubscriptionFollowers, type FollowerCountBatchResult, type SubscriptionRecord } from '../pulse/pulse-client.js';
+import { PulseContractError, reconcileSubscriptionRows, type FollowerCountBatchResult, type SubscriptionRecord } from '../pulse/pulse-client.js';
 import type { SubscriptionDependencies } from './registry-dependencies.js';
 import { getInventoryView } from './inventory-snapshots.js';
 import { PulseApplicationError } from './errors.js';
@@ -19,7 +19,7 @@ export const SUBSCRIPTION_CALLS_PER_REQUEST = 1 + 2 * PULSE_FOLLOW_DETAIL_BATCH_
  */
 export const SUBSCRIPTION_READ_CONCURRENCY = 5;
 
-interface TargetCoverage { records: SubscriptionRecord[]; complete: boolean; token?: string; seen: Set<string>; pages: number; scanned: number; version: number; demanded: boolean; terminal?: boolean; pending?: Promise<void>; error?: unknown }
+interface TargetCoverage { records: SubscriptionRecord[]; overflowIds?: Set<string>; complete: boolean; token?: string; seen: Set<string>; pages: number; scanned: number; version: number; demanded: boolean; terminal?: boolean; pending?: Promise<void>; error?: unknown }
 interface ViewCoverage {
   scope: 'site' | 'user'; metricIds: Set<string>; siteEligible: Set<string>; site: TargetCoverage; discovered: boolean; discovery?: Promise<void>;
   targeted: Map<string, TargetCoverage>; invalidated: Set<string>;
@@ -191,24 +191,38 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
         const result = await dependencies.listSubscriptionPage(session, { ...(metricId ? { metricId } : {}), ...(captured.scope === 'user' && !metricId ? { userId: session.userId } : {}), ...(target.token ? { pageToken: target.token } : {}) });
         assertCurrentView();
         if (version !== target.version) return;
-        // One provider row can claim multiple IDs. Reconcile the whole boundary page
-        // before limiting retained rows, so the cutoff cannot split a conflict.
         const remaining = 2000 - target.scanned;
-        target.pages++; target.scanned += Math.min(remaining, result.subscriptions.length); target.error = undefined;
-        const records = result.subscriptions.filter(record => metricId || (record.metricId && captured.metricIds.has(record.metricId) && !captured.invalidated.has(record.metricId)));
+        const scanned = result.subscriptions.slice(0, remaining);
+        target.pages++; target.scanned += scanned.length; target.error = undefined;
+        target.records.push(...scanned.filter(record => metricId || (record.metricId && captured.metricIds.has(record.metricId) && !captured.invalidated.has(record.metricId))));
         if (result.subscriptions.length > remaining) {
-          target.records = reconcileSubscriptionFollowers([...target.records, ...records]).slice(0, 2000);
+          // Out-of-budget rows cannot establish presence. Retain only their keys
+          // so a partial site or target scan cannot confirm the same subscription.
+          target.overflowIds = new Set();
+          for (const row of result.subscriptions.slice(remaining)) {
+            if (row.id) target.overflowIds.add(row.id);
+            for (const claim of row.otherClaims ?? []) if (claim.id) target.overflowIds.add(claim.id);
+          }
           target.token = undefined; stopAtLimit(target); return;
         }
-        target.records.push(...records);
         if (!result.nextPageToken) { target.complete = true; target.token = undefined; return; }
-        if (target.seen.has(result.nextPageToken) || !result.subscriptions.length) { target.error = new Error('Tableau returned an invalid follower page token, so the list stopped.'); target.token = undefined; target.terminal = true; return; }
+        if (target.seen.has(result.nextPageToken) || !result.subscriptions.length) {
+          // This page's rows were usable and are already included above.
+          target.error = new Error('Tableau returned an invalid follower page token, so the list stopped.');
+          target.token = undefined; target.terminal = true; return;
+        }
         target.seen.add(result.nextPageToken); target.token = result.nextPageToken;
         if (target.scanned >= 2000 || target.pages >= 20) stopAtLimit(target);
       } catch (error) {
         if (error instanceof TableauError && error.kind === 'auth') throw error;
         assertCurrentView();
-        if (version === target.version) target.error = error;
+        if (version === target.version) {
+          target.error = error;
+          if (error instanceof PulseContractError) {
+            target.terminal = true;
+            target.token = undefined;
+          }
+        }
       }
     })().finally(() => { target.pending = undefined; });
     return target.pending;
@@ -247,7 +261,7 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
   const entries = [];
   for (const metricId of metricIds) {
     if (siteCovered(metricId)) {
-      entries.push({ metricId, subscriptions: reconcileSubscriptionFollowers(positives(metricId)), complete: true, canLoadMore: false }); continue;
+      entries.push({ metricId, subscriptions: reconcileSubscriptionRows(positives(metricId)), complete: true, canLoadMore: false }); continue;
     }
     // A mutation touched this metric after its evidence was chosen, so that evidence cannot be reported.
     const target = chosen.get(metricId);
@@ -258,8 +272,10 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
     // discovery when only part of the result fits.
     // A malformed page can dispute an earlier row. Ordinary read failures still
     // allow partial positives from prior pages.
+    const evidence = target.complete ? target.records : [...target.records, ...positives(metricId)];
     const records = target.error instanceof PulseContractError ? []
-      : reconcileSubscriptionFollowers(target.complete ? target.records : [...target.records, ...positives(metricId)]).slice(0, 2000);
+      : reconcileSubscriptionRows(evidence).slice(0, 2000).filter(({ id }) => !id ||
+        (!target.overflowIds?.has(id) && (target.complete || view.invalidated.has(metricId) || !view.site.overflowIds?.has(id))));
     const hasEvidence = target.complete || records.length > 0;
     const canLoadMore = !target.complete && !target.terminal && target.pages < 20 && target.scanned < 2000;
     entries.push({ metricId, subscriptions: hasEvidence ? records : null, complete: target.complete, canLoadMore, ...(!target.complete ? { diagnostic: { message: target.error instanceof Error ? target.error.message : MORE_FOLLOWERS } } : {}) });
