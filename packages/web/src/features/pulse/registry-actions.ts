@@ -274,7 +274,13 @@ export function summarizeRegistryTargets(items: RegistryActionItem[]) {
   for (const summary of summaries) {
     if ((names.get(summary.targetLabel) ?? 0) < 2) continue;
     const repeatedKind = (kinds.get(`${summary.targetKind}\u0000${summary.targetLabel}`) ?? 0) > 1;
-    summary.targetLabel = `${summary.targetKind === "GROUP" ? "Group" : "User"} ${summary.targetLabel}${repeatedKind ? ` (${summary.targetId})` : ""}`;
+    const typed = `${summary.targetKind === "GROUP" ? "Group" : "User"} ${summary.targetLabel}`;
+    const identified = `${typed} (${summary.targetId})`;
+    // A literal directory name can already include the type or even the ID suffix.
+    let label = repeatedKind || names.has(typed) ? identified : typed;
+    for (let n = 2; names.has(label); n++) label = `${identified} [${n}]`;
+    names.set(label, 1);
+    summary.targetLabel = label;
   }
   return {
     summaries,

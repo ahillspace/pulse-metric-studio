@@ -202,6 +202,25 @@ test('same-named users retain distinct result identities', () => {
   assert.ok(summaries.every(summary => summary.total === 1));
 });
 
+test('literal recipient names cannot duplicate labels generated for other recipients', () => {
+  const recipients = [
+    ['USER', 'user', 'Sales'],
+    ['GROUP', 'team', 'Sales'],
+    ['GROUP', 'other', 'Group Sales'],
+    ['GROUP', 'third', 'Group Sales (team)'],
+  ] as const;
+  const items: RegistryActionItem[] = recipients.map(([kind, id, name]) => ({
+    key: id, metricId: 'metric', metricLabel: 'Metric', targetId: id,
+    targetKind: kind, targetLabel: name, status: 'failed',
+  }));
+  const { summaries, labelFor } = summarizeRegistryTargets(items);
+  const labels = items.map(labelFor);
+  assert.equal(new Set(labels).size, items.length);
+  assert.deepEqual(labels, summaries.map(summary => summary.targetLabel));
+  assert.match(labels[1]!, /Group Sales.*team/);
+  assert.deepEqual(labels.slice(2), ['Group Sales', 'Group Sales (team)']);
+});
+
 test('dimension clauses replace the same field and canonicalize values', () => {
   const first = upsertDimensionClause([], {
     fieldId: 'region',
