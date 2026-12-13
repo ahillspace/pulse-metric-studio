@@ -99,7 +99,7 @@ test('Author recovers a lost response across renderer and backend restarts and r
   loseAt = undefined;
   await ui.getState().openDraft(record.id);
   assert.deepEqual(activeEditor(ui.getState()).pendingPublication, prepared);
-  await ui.getState().checkPublication(record.id, true);
+  await ui.getState().checkPublication('retire', record.id);
   assert.equal(activeEditor(ui.getState()).pendingPublication, null);
   await assert.rejects(pulseApi.publish(record.id, prepared), /retired|rejected/i);
   assert.deepEqual(writes, []);
@@ -126,7 +126,7 @@ test('Author recovers a lost response across renderer and backend restarts and r
   assert.equal(activeEditor(ui.getState()).pendingPublication, null);
 
   connect(session.userId);
-  await ui.getState().checkPublication();
+  await ui.getState().checkPublication('check');
   const recovered = activeEditor(ui.getState()).receipt;
   assert.equal(recovered.id, admitted.commandId);
   assert.ok(recovered.finishedAt);
