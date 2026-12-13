@@ -92,11 +92,7 @@ test('protocol conversion preserves compatible API drafts and clears incompatibl
     assert.equal(changed.credentialCommandHint, null);
     assert.equal(changed.headersText, '{}');
     assert.equal(changed.headersDirty, false);
-    assert.equal(changed.clearSecret, true);
-    assert.equal(changed.clearCredentialCommand, true);
-    assert.equal(changed.clearHeaders, true);
     const back = changeProfileProtocol(changed, 'openai-chat', true);
-    assert.equal(back.clearSecret, true, 'returning to the original protocol does not restore a discarded credential');
     assert.equal(back.hasSecret, false);
   }
 });

@@ -45,10 +45,26 @@ interface ProfileForm {
   secret: string; hasSecret: boolean; clearSecret: boolean; headersText: string; headersDirty: boolean; clearHeaders: boolean; region: string; awsProfile: string; command: string; credentialCommand: string; hasCredentialCommand: boolean; credentialCommandHint: string | null; clearCredentialCommand: boolean; allowPrivateNetwork: boolean; source: 'environment' | 'saved' | 'new';
 }
 
-const emptyForm: ProfileForm = { id: '', label: '', protocol: 'opencode', baseUrl: '', model: '', authMode: 'none', secret: '', hasSecret: false, clearSecret: false, headersText: '{}', headersDirty: false, clearHeaders: false, region: '', awsProfile: '', command: 'opencode', credentialCommand: '', hasCredentialCommand: false, credentialCommandHint: null, clearCredentialCommand: false, allowPrivateNetwork: false, source: 'new' };
+const emptyCredentials = {
+  secret: '', hasSecret: false, clearSecret: false,
+  credentialCommand: '', hasCredentialCommand: false, credentialCommandHint: null, clearCredentialCommand: false,
+  headersText: '{}', headersDirty: false, clearHeaders: false,
+};
+
+const emptyForm: ProfileForm = {
+  ...emptyCredentials, id: '', label: '', protocol: 'opencode', baseUrl: '', model: '', authMode: 'none',
+  region: '', awsProfile: '', command: 'opencode', allowPrivateNetwork: false, source: 'new',
+};
 
 function formFromProfile(profile: LlmProfilePublic): ProfileForm {
-  return { savedProfile: profile, chatCompatibility: profile.chatCompatibility ?? 'auto', id: profile.id, label: profile.label, protocol: profile.protocol, baseUrl: profile.baseUrl, model: profile.model, authMode: profile.authMode, secret: '', hasSecret: profile.hasSecret, clearSecret: false, headersText: JSON.stringify(profile.headers, null, 2), headersDirty: false, clearHeaders: false, region: profile.region, awsProfile: profile.awsProfile, command: profile.command, credentialCommand: '', hasCredentialCommand: profile.hasCredentialCommand, credentialCommandHint: profile.credentialCommandHint, clearCredentialCommand: false, allowPrivateNetwork: profile.allowPrivateNetwork, source: profile.source };
+  return {
+    ...emptyCredentials, savedProfile: profile, chatCompatibility: profile.chatCompatibility ?? 'auto',
+    id: profile.id, label: profile.label, protocol: profile.protocol, baseUrl: profile.baseUrl, model: profile.model,
+    authMode: profile.authMode, hasSecret: profile.hasSecret, headersText: JSON.stringify(profile.headers, null, 2),
+    region: profile.region, awsProfile: profile.awsProfile, command: profile.command,
+    hasCredentialCommand: profile.hasCredentialCommand, credentialCommandHint: profile.credentialCommandHint,
+    allowPrivateNetwork: profile.allowPrivateNetwork, source: profile.source,
+  };
 }
 
 /** Saved commands are never sent back to the UI: send one only when it is new or being cleared. */
@@ -67,8 +83,6 @@ export function changeProfileProtocol(form: ProfileForm, protocol: LlmProtocol, 
   const sameFamily = providerChoice(form.protocol).id === choice.id;
   const local = Boolean(choice.command);
   const clearsCredentials = local || !sameFamily;
-  // Crossing provider families discards saved values even if the user later returns to the original protocol.
-  const discardSaved = clearsCredentials && existing;
   const http = ['openai-chat', 'openai-responses', 'anthropic-messages'];
   return {
     ...form, protocol,
@@ -79,17 +93,8 @@ export function changeProfileProtocol(form: ProfileForm, protocol: LlmProtocol, 
     region: local ? '' : form.region,
     awsProfile: local ? '' : form.awsProfile,
     allowPrivateNetwork: local ? false : form.allowPrivateNetwork,
-    ...(discardSaved ? { discardSavedCredentials: true } : {}),
-    secret: clearsCredentials ? '' : form.secret,
-    hasSecret: clearsCredentials ? false : form.hasSecret,
-    clearSecret: form.clearSecret || discardSaved,
-    credentialCommand: clearsCredentials ? '' : form.credentialCommand,
-    hasCredentialCommand: clearsCredentials ? false : form.hasCredentialCommand,
-    credentialCommandHint: clearsCredentials ? null : form.credentialCommandHint,
-    clearCredentialCommand: form.clearCredentialCommand || discardSaved,
-    headersText: clearsCredentials ? '{}' : form.headersText,
-    headersDirty: clearsCredentials ? false : form.headersDirty,
-    clearHeaders: form.clearHeaders || discardSaved,
+    // A family change discards saved values even on a round trip. Clear checkboxes are only for manual choices.
+    ...(clearsCredentials ? { ...emptyCredentials, discardSavedCredentials: existing } : {}),
   };
 }
 

@@ -3,7 +3,7 @@ import { test, type TestContext } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { act, create } from 'react-test-renderer';
-import type { LlmProfilePublic } from '@pulse-metric-studio/shared';
+import { LlmProfileWriteSchema, type LlmProfilePublic } from '@pulse-metric-studio/shared';
 import { LlmBadge, ProfileEditor } from './LlmSettings';
 import { useTestBrowserSession } from '../../test/browser-session';
 
@@ -155,7 +155,7 @@ test('reopening settings keeps an edited OpenCode command idle until Reload mode
   assert.deepEqual(commands, ['opencode', draft, 'opencode'], 'a label edit does not block discovery with the saved launcher');
 });
 
-test('a protocol round trip after an authentication change clears hidden settings when a key replaces the command', async t => {
+async function editGateway(t: TestContext) {
   const writes: Record<string, unknown>[] = [];
   const root = await openSettings(t, (url, init) => {
     if (init.method === 'PUT') writes.push(JSON.parse(String(init.body)));
@@ -164,22 +164,90 @@ test('a protocol round trip after an authentication change clears hidden setting
   const select = (from: string, value: string) => act(() => {
     root.findAllByType('select').find(control => control.props.value === from)!.props.onChange({ target: { value } });
   });
+  const save = async () => {
+    const button = root.findAllByType('button').find(button => button.children.includes('Save profile'))!;
+    assert.equal(button.props.disabled, false);
+    await act(async () => { button.props.onClick(); });
+    assert.equal(writes.length, 1);
+    return LlmProfileWriteSchema.parse({ id: gateway.id, ...writes[0] });
+  };
+  return { root, select, save };
+}
+
+test('a protocol round trip after an authentication change clears hidden settings when a key replaces the command', async t => {
+  const { root, select, save } = await editGateway(t);
   select('bearer', 'x-api-key');
   select('openai-chat', 'anthropic-messages');
   select('anthropic-messages', 'openai-chat');
   const html = renderToStaticMarkup(<ProfileEditor {...root.findByType(ProfileEditor).props as Parameters<typeof ProfileEditor>[0]} />);
   assert.doesNotMatch(html, /blank to keep|using the credential command|\[configured\]/);
   act(() => root.findByProps({ type: 'password' }).props.onChange({ target: { value: 'replacement' } }));
-  await act(async () => { root.findAllByType('button').find(button => button.children.includes('Save profile'))!.props.onClick(); });
-  assert.equal(writes.length, 1);
-  assert.equal(writes[0].protocol, 'openai-chat');
-  assert.equal(writes[0].authMode, 'bearer');
-  assert.equal(writes[0].secret, 'replacement');
-  assert.equal(writes[0].clearSecret, false);
-  assert.equal(writes[0].clearCredentialCommand, true);
-  assert.equal(writes[0].clearHeaders, true);
+  const written = await save();
+  assert.equal(written.protocol, 'openai-chat');
+  assert.equal(written.authMode, 'bearer');
+  assert.equal(written.secret, 'replacement');
+  assert.equal(written.clearSecret, false);
+  assert.equal(written.clearCredentialCommand, true);
+  assert.equal(written.clearHeaders, true);
   assert.match(html, /role="alert"[^>]*>[^<]*saved key[^<]*credential command[^<]*custom headers/i);
 });
+
+for (const edit of ['untouched', 'typed then erased'] as const) {
+  test(`a provider family round trip discards saved credentials when replacements are ${edit}`, async t => {
+    const { root, select, save } = await editGateway(t);
+    select('openai-chat', 'anthropic-messages');
+    select('anthropic-messages', 'openai-chat');
+    if (edit === 'typed then erased') {
+      for (const value of ['temporary', '']) {
+        act(() => root.findByProps({ type: 'password' }).props.onChange({ target: { value } }));
+        act(() => root.findByProps({ placeholder: 'e.g. a CLI that prints a fresh token' }).props.onChange({ target: { value } }));
+      }
+    }
+    const written = await save();
+    assert.equal(written.secret, undefined);
+    assert.ok(!written.credentialCommand);
+    assert.equal(written.headers, undefined);
+    assert.equal(written.clearSecret, true);
+    assert.equal(written.clearCredentialCommand, true);
+    assert.equal(written.clearHeaders, true);
+  });
+}
+
+test('a provider family round trip accepts a replacement command and headers', async t => {
+  const { root, select, save } = await editGateway(t);
+  select('openai-chat', 'anthropic-messages');
+  select('anthropic-messages', 'openai-chat');
+  act(() => root.findByProps({ placeholder: 'e.g. a CLI that prints a fresh token' }).props.onChange({ target: { value: 'mint-new' } }));
+  act(() => root.findByType('textarea').props.onChange({ target: { value: '{"x-route":"new"}' } }));
+  const written = await save();
+  assert.equal(written.clearSecret, true);
+  assert.equal(written.clearCredentialCommand, false);
+  assert.equal(written.credentialCommand, 'mint-new');
+  assert.equal(written.clearHeaders, false);
+  assert.deepEqual(written.headers, { 'x-route': 'new' });
+});
+
+for (const manualClear of [false, true]) {
+  test(`Chat to Responses preserves ${manualClear ? 'manual clear choices' : 'saved credentials'} after restoring authentication`, async t => {
+    const { root, select, save } = await editGateway(t);
+    select('bearer', 'x-api-key');
+    select('x-api-key', 'bearer');
+    if (manualClear) {
+      const clears = root.findAllByType('label').filter(label => label.children.some(child => typeof child === 'string' && child.includes('Clear ')));
+      assert.equal(clears.length, 3);
+      for (const label of clears) act(() => label.findByType('input').props.onChange({ target: { checked: true } }));
+    }
+    select('openai-chat', 'openai-responses');
+    const written = await save();
+    assert.equal(written.protocol, 'openai-responses');
+    assert.equal(written.clearSecret, manualClear);
+    assert.equal(written.clearCredentialCommand, manualClear);
+    assert.equal(written.clearHeaders, manualClear);
+    assert.equal(written.secret, undefined);
+    assert.equal(written.headers, undefined);
+    if (!manualClear) assert.equal(written.credentialCommand, undefined);
+  });
+}
 
 test('changing provider families warns about lost settings even when authentication matches', async t => {
   const root = await openSettings(t, () => Response.json({ profiles: [{ ...gateway, authMode: 'x-api-key' }] }));
