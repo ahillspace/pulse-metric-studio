@@ -12,6 +12,10 @@ export function UpdateNotice({ events = nativeUpdates }: { events?: UpdateEvents
   useEffect(() => subscribeUpdates(setStatus, events), [events]);
   useEffect(() => {
     if (!status) return;
+    if (!status.availableVersion && !status.lastError) {
+      setOpen(false);
+      return;
+    }
     const newError = status.lastError && status.lastError !== prompted?.lastError;
     if (!newError && !shouldPrompt(status, prompted?.availableVersion ?? null)) return;
     // A background modal would take focus and handle the same Escape as the editor.

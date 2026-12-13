@@ -88,33 +88,46 @@ test('a previous installer failure is visible before a release check finds an up
   assert.equal(view.root.findByType(UpdateButton).props.version, status.availableVersion);
 });
 
-test('a new version waits for the variant dialog to close before taking focus or handling Escape', async (t) => {
-  const { doc, observers, render, flush, escape, events, emit } = dialogFixture(t, { ...status, availableVersion: null });
+for (const previousVersion of [null, status.availableVersion]) test(`a new version waits for the variant editor${previousVersion ? ' after an offer is withdrawn' : ''}`, async (t) => {
+  const { doc, observers, render, flush, escape, events, emit } = dialogFixture(t, { ...status, availableVersion: previousVersion });
   function Workspace() {
-    const [editing, setEditing] = React.useState(true);
+    const [editing, setEditing] = React.useState(false);
     return <>
       <UpdateNotice events={events} />
+      <button onClick={() => setEditing(true)}>Create variants</button>
       {editing && <Modal title="Create variants" className="pulse-variant-dialog" onClose={() => setEditing(false)}>Timeframe</Modal>}
     </>;
   }
   const view = await render(<Workspace />);
+  if (previousVersion) {
+    assert.equal(view.root.findByType(UpdateDialog).props.status.availableVersion, previousVersion);
+    act(() => emit({ ...status, availableVersion: null }));
+    flush();
+    assert.equal(view.root.findAllByType(Modal).length, 0);
+  }
+  act(() => view.root.findByType('button').props.onClick());
+  flush();
   const variantFocus = doc.activeElement;
   assert.ok(variantFocus);
 
-  act(() => emit(status));
+  const next = { ...status, availableVersion: '0.1.4' };
+  act(() => emit(next));
   flush();
   assert.equal(doc.activeElement, variantFocus, 'an update behind the variant editor must not take focus');
   assert.equal(view.root.findByType(Modal).props.title, 'Create variants');
   escape();
   flush();
   assert.equal(view.root.findByType(Modal).props.title, 'Update available');
+  assert.equal(view.root.findByType(UpdateDialog).props.status.availableVersion, next.availableVersion);
   assert.notEqual(doc.activeElement, variantFocus);
   assert.equal(observers.size, 0);
   escape();
-  act(() => emit({ ...status }));
+  act(() => emit({ ...next }));
   flush();
   assert.equal(view.root.findAllByType(Modal).length, 0);
-  assert.equal(view.root.findByType(UpdateButton).props.version, status.availableVersion);
+  assert.equal(view.root.findByType(UpdateButton).props.version, next.availableVersion);
+  act(() => view.root.findByType(UpdateButton).props.onClick());
+  assert.equal(view.root.findByType(UpdateDialog).props.status.availableVersion, next.availableVersion);
 });
 
 test('the prompt explains the update and reports why the last one did not finish', () => {
