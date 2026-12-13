@@ -54,6 +54,48 @@ test('a malformed site continuation cannot confirm a previously disputed direct 
   }
 });
 
+for (const defect of ['token', 'row', 'follower']) test(`a rejected site page can disprove but cannot add a direct follower (invalid ${defect})`, async () => {
+  globalThis.fetch = async input => {
+    const params = new URL(String(input)).searchParams;
+    if (params.has('page_token')) return Response.json({}, { status: 403 });
+    if (params.has('metric_id')) return Response.json({
+      subscriptions: [{ id: 'shared', follower: { user_id: session.userId } }, { id: 'direct', follower: { user_id: 'bob' } }],
+      next_page_token: 'last',
+    });
+    return Response.json({
+      subscriptions: [
+        ...(defect === 'row' ? [null] : []),
+        { id: 'shared', metric_id: 'metric', follower: defect === 'follower' ? {} : { group_id: 'other' } },
+        { id: 'late', metric_id: 'metric', follower: { user_id: 'eve' } },
+      ],
+      ...(defect === 'token' ? { next_page_token: {} } : {}),
+    });
+  };
+  const state = await getFollowState(session, session.userId, [], ['metric'], { detail: true });
+  assert.deepEqual(state.userFollowerIdsByMetricId.metric, ['bob']);
+  assert.equal(state.userFollowsByMetricId.metric, undefined);
+});
+
+test('rejected site rows outside the current view cannot affect a later direct read', async () => {
+  globalThis.fetch = async input => {
+    const params = new URL(String(input)).searchParams;
+    if (params.has('metric_id')) {
+      if (params.get('metric_id') === 'a') return Response.json({ subscriptions: [] });
+      if (params.has('page_token')) return Response.json({}, { status: 403 });
+      return Response.json({ subscriptions: [{ id: 'shared', follower: { user_id: session.userId } }], next_page_token: 'end' });
+    }
+    return Response.json({
+      subscriptions: params.has('page_token')
+        ? [{ id: 'shared', metric_id: 'b', follower: { group_id: 'other' } }]
+        : [{ id: 'first', metric_id: 'a', follower: { user_id: 'bob' } }],
+      next_page_token: 'repeat',
+    });
+  };
+  await getFollowState(session, session.userId, [], ['a'], { detail: true, continueCoverage: true });
+  const state = await getFollowState(session, session.userId, [], ['b'], { detail: true });
+  assert.deepEqual(state.userFollowerIdsByMetricId.b, [session.userId]);
+});
+
 test('a malformed continuation cannot leave a conflicting subscription confirmed', async () => {
   globalThis.fetch = async input => {
     const params = new URL(String(input)).searchParams;
@@ -332,7 +374,18 @@ test('unfollow rejects a mismatched later page before deleting any subscriptions
   assert.equal(result?.sent, false);
 });
 
-for (const conflict of ['subscription', 'metric', 'metadata', 'none'] as const) {
+test('a malformed supplied metric ID cannot fall back to the requested ID for Unfollow', async () => {
+  let deletes = 0;
+  globalThis.fetch = async (_input, init) => {
+    if (init?.method === 'DELETE') deletes++;
+    return Response.json({ subscriptions: [{ metric_id: {}, id: 'shared', follower: { user_id: 'recipient-a' } }] });
+  };
+  const [result] = await unfollowTargets(session, { operations: [operations[0]!] });
+  assert.equal(result?.sent, false);
+  assert.equal(deletes, 0);
+});
+
+for (const conflict of ['subscription', 'metric', 'metadata', 'invalid nested', 'none'] as const) {
   test(`unfollow requires consistent metric identifiers across subscription fields (conflict in ${conflict})`, async () => {
     const deletes: string[] = [];
     globalThis.fetch = async (input, init) => {
@@ -343,7 +396,7 @@ for (const conflict of ['subscription', 'metric', 'metadata', 'none'] as const) 
       return Response.json({ subscriptions: [{
         metric_id: 'metric',
         subscription: {
-          metric_id: conflict === 'subscription' ? 'other' : 'metric',
+          metric_id: conflict === 'subscription' ? 'other' : conflict === 'invalid nested' ? {} : 'metric',
           id: 'nested-subscription',
           follower: { user_id: 'recipient-a' },
         },
@@ -400,6 +453,8 @@ for (const [problem, untrusted] of Object.entries({
   foreign: { subscription: { metric_id: 'other' }, follower: { user_id: 'recipient-a' } },
   contradictory: { metric_id: 'other', metric: { metadata: { id: 'metric' } }, follower: { user_id: 'recipient-a' } },
   malformed: null,
+  'invalid metric': { metric_id: {}, follower: { user_id: 'recipient-a' } },
+  'invalid nested metric': { metric_id: 'metric', subscription: { metric_id: {} }, follower: { user_id: 'recipient-a' } },
 })) test(`subscription confirmations retain a valid recipient beside a ${problem} row`, async () => {
   let posts = 0;
   globalThis.fetch = async (_input, init) => {

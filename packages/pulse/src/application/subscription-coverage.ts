@@ -1,6 +1,6 @@
 import { getSessionContext, isSessionCurrent, TableauError, type TableauSession } from '@pulse-metric-studio/core';
 import { PULSE_FOLLOW_DETAIL_BATCH_LIMIT } from '@pulse-metric-studio/shared';
-import { PulseContractError, reconcileSubscriptionRows, type FollowerCountBatchResult, type SubscriptionRecord } from '../pulse/pulse-client.js';
+import { PulseContractError, SubscriptionPageError, reconcileSubscriptionRows, type FollowerCountBatchResult, type SubscriptionRecord } from '../pulse/pulse-client.js';
 import type { SubscriptionDependencies } from './registry-dependencies.js';
 import { getInventoryView } from './inventory-snapshots.js';
 import { PulseApplicationError } from './errors.js';
@@ -155,7 +155,9 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
     if (metricIds.some(id => !inventory.metricIds.includes(id))) throw new Error('Requested subscriptions do not belong to the retained datasource inventory.');
     const previousIds = view.metricIds;
     view.metricIds = new Set(inventory.metricIds);
-    view.site.records = view.site.records.filter(record => record.metricId && view!.metricIds.has(record.metricId));
+    const inView = (record: SubscriptionRecord) => record.metricId && view!.metricIds.has(record.metricId);
+    view.site.records = view.site.records.filter(inView);
+    view.site.overflow = view.site.overflow?.filter(inView);
     const removedIds = [...previousIds].filter(id => !view!.metricIds.has(id));
     if (removedIds.length) pruneCounts(store, removedIds);
     for (const id of view.targeted.keys()) if (!view.metricIds.has(id)) view.targeted.delete(id);
@@ -176,6 +178,7 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
     if (target.pending) return target.pending;
     if (target.complete || target.terminal || target.pages >= 20 || target.scanned >= 2000 || !canSend()) return;
     const version = target.version;
+    const relevant = (record: SubscriptionRecord) => metricId || (record.metricId && captured.metricIds.has(record.metricId) && !captured.invalidated.has(record.metricId));
     target.pending = (async () => {
       try {
         if (!dependencies.listSubscriptionPage) {
@@ -192,18 +195,18 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
         assertCurrentView();
         if (version !== target.version) return;
         if (result.nextPageToken && (target.seen.has(result.nextPageToken) || !result.subscriptions.length)) {
-          target.overflow = result.subscriptions;
+          target.overflow = result.subscriptions.filter(relevant);
           target.error = new Error('Tableau returned an invalid follower page token, so the list stopped.');
           target.token = undefined; target.terminal = true; return;
         }
         const remaining = 2000 - target.scanned;
         const scanned = result.subscriptions.slice(0, remaining);
         target.pages++; target.scanned += scanned.length; target.error = undefined;
-        target.records.push(...scanned.filter(record => metricId || (record.metricId && captured.metricIds.has(record.metricId) && !captured.invalidated.has(record.metricId))));
+        target.records.push(...scanned.filter(relevant));
         if (result.subscriptions.length > remaining) {
           // The rest of this received page can disprove an earlier claim, never
           // establish a positive. Only keyed rows can affect another subscription.
-          target.overflow = result.subscriptions.slice(remaining).filter(row => row.id || row.otherClaims);
+          target.overflow = result.subscriptions.slice(remaining).filter(row => relevant(row) && (row.id || row.otherClaims));
           target.token = undefined; stopAtLimit(target); return;
         }
         if (!result.nextPageToken) { target.complete = true; target.token = undefined; return; }
@@ -213,7 +216,10 @@ export async function subscriptionCoverage(session: TableauSession, metricIds: s
         if (error instanceof TableauError && error.kind === 'auth') throw error;
         assertCurrentView();
         if (version === target.version) {
-          target.error = error;
+          if (error instanceof SubscriptionPageError) {
+            if (!metricId) target.overflow = error.claims.filter(relevant);
+            target.error = new PulseContractError(error.message);
+          } else target.error = error;
           if (error instanceof PulseContractError) {
             target.terminal = true;
             target.token = undefined;

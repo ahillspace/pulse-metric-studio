@@ -552,13 +552,34 @@ export interface SubscriptionRecord {
 // for one metric can be reconciled.
 type SubscriptionRow = SubscriptionRecord & { otherClaims?: SubscriptionRecord[] };
 
+// A rejected page can disprove a known relationship but cannot confirm one.
+export class SubscriptionPageError extends PulseContractError {
+  constructor(message: string, readonly claims: SubscriptionRow[]) { super(message); }
+}
+
 export function normalizeSubscriptionEnvelope(data: unknown, expectedMetricId?: string): SubscriptionRow[] {
   const records = subscriptionRows(data);
   if (records instanceof PulseContractError) throw records;
-  return records.map((record, index) => {
-    const [first, ...otherClaims] = normalizeSubscriptionRecord(record, index, expectedMetricId);
-    return otherClaims.length ? { ...first!, otherClaims } : first!;
-  });
+  const rows: SubscriptionRow[] = [];
+  let diagnostic: string | undefined;
+  for (const [index, record] of records.entries()) {
+    try {
+      const [first, ...otherClaims] = normalizeSubscriptionRecord(record, index, expectedMetricId);
+      rows.push(otherClaims.length ? { ...first!, otherClaims } : first!);
+    } catch (error) {
+      if (!(error instanceof PulseContractError)) throw error;
+      diagnostic ??= error.message;
+      if (!isRecord(record)) continue;
+      for (const metricId of new Set(subscriptionMetricIds(record).map(stringValue))) {
+        if (!metricId) continue;
+        for (const id of subscriptionIdentifiers(record)) {
+          if (id) rows.push({ metricId, id, follower: { id: '', type: 'UNKNOWN' } });
+        }
+      }
+    }
+  }
+  if (diagnostic) throw new SubscriptionPageError(diagnostic, rows);
+  return rows;
 }
 
 /** A write response can confirm individual recipients even when another row is unusable. */
@@ -591,11 +612,10 @@ export async function listSubscriptionPage(session: TableauSession, input: { met
   const data = await withTableauOperation('subscriptions', () => getJson<unknown>(session, `${PULSE}/subscriptions?${query}`));
   const subscriptions = normalizeSubscriptionEnvelope(data, input.metricId);
   const next = isRecord(data) ? data.next_page_token : undefined;
-  if (next !== undefined && next !== '' && (typeof next !== 'string' || !next.trim())) throw new PulseContractError('Pulse follower inventory has an invalid continuation.');
-  if (input.metricId && subscriptions.some(record => record.metricId && record.metricId !== input.metricId)) {
-    throw new PulseContractError('Tableau returned a subscription for a different metric.');
-  }
-  if (!input.metricId && subscriptions.some(record => !record.metricId)) throw new PulseContractError('Site subscriptions require metric identifiers.');
+  if (next !== undefined && next !== '' && (typeof next !== 'string' || !next.trim()))
+    throw new SubscriptionPageError('Pulse follower inventory has an invalid continuation.', subscriptions);
+  if (!input.metricId && subscriptions.some(record => !record.metricId))
+    throw new SubscriptionPageError('Site subscriptions require metric identifiers.', subscriptions);
   return { subscriptions, nextPageToken: typeof next === 'string' && next ? next : null };
 }
 
@@ -1003,13 +1023,17 @@ function subscriptionIdentifiers(record: Record<string, unknown>): Set<string> {
   return subscriptionIds;
 }
 
+function subscriptionMetricIds(record: Record<string, unknown>): unknown[] {
+  const metric = firstRecord(record.metric);
+  return [record.metric_id, firstRecord(record.subscription)?.metric_id, metric?.id, firstRecord(metric?.metadata)?.id];
+}
+
 function normalizeSubscriptionRecord(record: unknown, index: number, expectedMetricId?: string): SubscriptionRecord[] {
   if (!isRecord(record)) throw unsupportedContract(`subscription record ${index}`, record);
   const nestedSubscription = isRecord(record.subscription) ? record.subscription : undefined;
   const followers = subscriptionFollowers(record, nestedSubscription, index);
   const subscriptionIds = subscriptionIdentifiers(record);
-  const metric = firstRecord(record.metric);
-  const ids = [record.metric_id, nestedSubscription?.metric_id, metric?.id, firstRecord(metric?.metadata)?.id];
+  const ids = subscriptionMetricIds(record);
   const metricId = expectedMetricId ?? stringValue(ids.find(value => value !== undefined));
   if (ids.some(value => value !== undefined && (!metricId || stringValue(value) !== metricId))) {
     throw new PulseContractError('Pulse subscription has conflicting or invalid metric identity.');
