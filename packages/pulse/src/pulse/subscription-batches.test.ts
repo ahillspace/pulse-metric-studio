@@ -229,6 +229,16 @@ for (const [scenario, rows] of Object.entries({
     { id: 'c', follower: { user_id: 'recipient-c' } },
     { id: 'b', follower: { user_id: 'recipient-b' } },
   ],
+  'type declarations split across primary follower fields': [
+    { id: 'a', user_id: 'recipient-a', follower: { type: 'GROUP' } },
+    { id: 'b', user_id: 'recipient-b', follower: { subjectType: 'user' } },
+    { id: 'c', group_id: 'recipient-c', subscription: { follower: { kind: 'NOT_A_GROUP' } } },
+  ],
+  'type-only wrappers beside generic IDs': [
+    { id: 'a', follower_id: 'recipient-a', follower: { type: 'USER' } },
+    { id: 'b', follower: { user_id: 'recipient-b' } },
+    { id: 'c', follower_id: 'recipient-c', subscription: { follower: { type: 'GROUP' } } },
+  ],
   'empty sibling wrappers': [
     { id: 'a', follower: { id: 'recipient-a' }, user: {} },
     { id: 'b', follower: { user_id: 'recipient-b' } },

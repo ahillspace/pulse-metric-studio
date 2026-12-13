@@ -1056,6 +1056,7 @@ function subscriptionFollowers(
   index: number,
 ): SubscriptionRecord['follower'][] {
   const types = new Set<string>();
+  const unboundTypes = new Set<string>();
   const ids = new Set<string>();
   let name = '';
   const addIds = (type: PulseFollowerType | undefined, ...values: unknown[]) => {
@@ -1075,21 +1076,25 @@ function subscriptionFollowers(
     const hasGroup = addIds('GROUP', follower.group_id, follower.groupId, group?.id, group?.luid);
     // The outer id belongs to the subscription itself.
     const hasGeneric = addIds(undefined, follower.follower_id, follower.followerId, follower !== record ? follower.id : undefined, follower.luid);
-    if (!hasUser && !hasGroup && !hasGeneric) continue;
+    const bound = hasUser || hasGroup || hasGeneric;
+    // Primary follower declarations can contradict a typed ID elsewhere in
+    // this row, but cannot supply the missing type of an unrelated generic ID.
+    if (!bound && follower !== record.follower && follower !== subscription?.follower) continue;
     if (follower === record.user) types.add('USER');
     if (follower === record.group) types.add('GROUP');
     for (const subject of [follower, user, group]) {
       if (!subject || (subject !== follower && subject.id == null && subject.luid == null)) continue;
       for (const value of [subject.type, subject.subjectType, subject.kind]) {
-        if (value != null) types.add(stringValue(value).toUpperCase());
+        if (value != null) (bound ? types : unboundTypes).add(stringValue(value).toUpperCase());
       }
     }
-    name ||= stringValue(follower.name ?? follower.fullName ?? user?.name ?? user?.fullName ?? group?.name);
+    if (bound) name ||= stringValue(follower.name ?? follower.fullName ?? user?.name ?? user?.fullName ?? group?.name);
   }
   const malformed = ids.delete('');
   if (!ids.size) throw unsupportedContract(`subscription follower ${index}`, record);
   if (malformed || ids.size > 1) return Array.from(ids, id => ({ id, type: 'UNKNOWN' }));
   const [id] = ids;
+  if (types.size) for (const type of unboundTypes) types.add(type);
   const [kind] = types;
   const type = types.size === 1 && (kind === 'USER' || kind === 'GROUP') ? kind : 'UNKNOWN';
   return [{ id, type, ...(name ? { name } : {}) }];
