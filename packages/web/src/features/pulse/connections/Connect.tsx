@@ -17,22 +17,34 @@ import {
   type TableauSessionInfo,
 } from "../../../tableau-connections-api";
 
+const NEW_CONNECTION_LABEL = "New connection";
+
 function savedConnectionLabels(connections: ConnectionSummary[]) {
-  const options = connections.map(({ id, label, isActive }) => ({
-    id, text: isActive ? `${label} (active)` : label,
-  }));
+  const options = connections.map(({ id, label, isActive }) => {
+    // Native options and removal prompts collapse whitespace in custom labels.
+    const name = label.replace(/[ \t\r\n\f]+/g, " ").trim();
+    return { id, text: isActive ? `${name} (active)` : name };
+  });
+  const reserved = new Set([NEW_CONNECTION_LABEL, ...options.map(({ text }) => text)]);
   const labels = new Map<string, string>();
   for (const { id, text } of options) {
     const others = options.filter((item) => item.id !== id && item.text === text);
-    if (!others.length) {
+    if (!others.length && text !== NEW_CONNECTION_LABEL) {
       labels.set(id, text);
       continue;
     }
-    let length = 8;
-    while (length < id.length && others.some((item) => item.id.startsWith(id.slice(0, length)))) {
-      length++;
+    const withPrefix = (prefix: string) => `#${prefix} - ${text}`;
+    let prefix = id.slice(0, 8);
+    while (prefix.length < id.length && (
+      prefix.endsWith("-") || others.some((item) => item.id.startsWith(prefix)) || reserved.has(withPrefix(prefix))
+    )) {
+      prefix = id.slice(0, prefix.length + 1);
     }
-    labels.set(id, `#${id.slice(0, length)} - ${text}`);
+    const base = withPrefix(prefix);
+    let label = base;
+    for (let suffix = 2; reserved.has(label); suffix++) label = `${base} (${suffix})`;
+    reserved.add(label);
+    labels.set(id, label);
   }
   return labels;
 }
@@ -411,7 +423,7 @@ export function ConnectCard() {
                 selectConnection(connection);
               }}
             >
-              <option value="">New connection</option>
+              <option value="">{NEW_CONNECTION_LABEL}</option>
               {connections.map((connection) => (
                 <option key={connection.id} value={connection.id}>
                   {labels.get(connection.id)}

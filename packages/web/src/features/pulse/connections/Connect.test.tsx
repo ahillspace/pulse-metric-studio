@@ -69,16 +69,18 @@ test("identical saved connections have distinct choices and matching removal pro
   const fallback: ConnectionSummary = {
     ...first, id: "87654321-cccc-4000-8000-000000000003", storageKind: "encrypted", credentialRef: null,
   };
-  const card = await openConnections(t, undefined, [first, second, fallback]);
+  const custom = { ...first, id: "custom", label: `#87654321 - ${fallback.label}` };
+  const card = await openConnections(t, undefined, [first, second, fallback, custom]);
   await card.startup;
   const root = card.view.root;
   const labels = root.findAllByType("option").map((option) => option.children.join(""));
   assert.deepEqual(labels.slice(0, 3), ["New connection", "Current (active)", "Other"]);
+  assert.equal(labels.at(-1), custom.label);
   assert.equal(new Set(labels).size, labels.length);
   for (const connection of [first, second, fallback]) {
     const label = labels[card.options().indexOf(connection.id)];
     assert.ok(label.includes(connection.label));
-    assert.ok(label.includes(connection.id.slice(0, 8)));
+    assert.ok(label.includes(connection.id.slice(0, 10)));
     assert.ok(!label.includes(connection.id));
     assert.doesNotMatch(label, /private-ref|shared-pat/);
     act(() => root.findByType("select").props.onChange({ target: { value: connection.id } }));
@@ -89,13 +91,39 @@ test("identical saved connections have distinct choices and matching removal pro
     assert.doesNotMatch(prompt, /private-ref|shared-pat/);
   }
   await act(async () => { card.button("Confirm delete").props.onClick(); });
-  assert.deepEqual(card.options(), ["", session.connectionId, "other", first.id, second.id]);
+  assert.deepEqual(card.options(), ["", session.connectionId, "other", first.id, second.id, custom.id]);
   act(() => root.findByType("select").props.onChange({ target: { value: second.id } }));
   act(() => card.button("Delete saved connection...").props.onClick());
   await act(async () => { card.button("Keep OS credential").props.onClick(); });
-  assert.deepEqual(card.options(), ["", session.connectionId, "other", first.id]);
+  assert.deepEqual(card.options(), ["", session.connectionId, "other", first.id, custom.id]);
   assert.equal(root.findByProps({ value: first.id }).children.join(""), first.label);
 });
+
+for (const name of ["New connection", "New  connection"]) {
+  test(`a profile named “${name}” stays distinct even when its full ID label is taken`, async (t) => {
+    const saved: ConnectionSummary = {
+      id: "12345678", label: name, isActive: false,
+      serverUrl: session.serverUrl, siteContentUrl: session.siteContentUrl,
+      patName: "shared-pat", storageKind: "encrypted", credentialRef: null,
+    };
+    const taken = { ...saved, id: "plain", label: "#12345678 - New connection" };
+    const suffix = { ...saved, id: "suffix", label: `${taken.label} (2)` };
+    const card = await openConnections(t, undefined, [saved, taken, suffix]);
+    await card.startup;
+    const root = card.view.root;
+    const labels = root.findAllByType("option").map((option) => option.children.join(""));
+    assert.equal(labels[0], "New connection");
+    assert.deepEqual(labels.slice(-2), [taken.label, suffix.label]);
+    assert.equal(new Set(labels).size, labels.length);
+    const label = labels[card.options().indexOf(saved.id)];
+    assert.ok(label.includes(saved.id));
+    act(() => root.findByType("select").props.onChange({ target: { value: saved.id } }));
+    act(() => card.button("Delete saved connection...").props.onClick());
+    assert.ok(root.findByProps({ role: "alert" }).children.join("").includes(`“${label}”`));
+    await act(async () => { card.button("Confirm delete").props.onClick(); });
+    assert.deepEqual(card.options(), ["", session.connectionId, "other", taken.id, suffix.id]);
+  });
+}
 
 for (const { name, disconnect, target, connected } of [
   { name: "deleting another saved connection preserves Disconnect", disconnect: true, target: "other", connected: false },
