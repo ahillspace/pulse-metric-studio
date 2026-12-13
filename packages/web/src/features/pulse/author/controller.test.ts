@@ -875,7 +875,7 @@ test("checking a receipt keeps an unresolved command until its result is availab
   let connected: typeof session | null = session;
   let writes = 0;
   const reads: string[] = [];
-  const { store } = fixture({
+  const { store, transport } = fixture({
     publish: async () => { writes++; throw new Error("Lost response"); },
     readReceipt: async (id: string) => {
       reads.push(id);
@@ -885,6 +885,7 @@ test("checking a receipt keeps an unresolved command until its result is availab
     },
   }, () => connected);
   t.after(() => store.getState().dispose());
+  const prepare = t.mock.method(transport, "preparePublication");
   await store.getState().openDraft("a");
   await store.getState().reviewPublication();
   await store.getState().publishReviewed();
@@ -898,6 +899,10 @@ test("checking a receipt keeps an unresolved command until its result is availab
     assert.match(entry.publishError ?? entry.publishNotice ?? "", message);
     assert.equal(entry.receiptOpen, false);
     if (entry.receipt) assert.equal(entry.receipt.publishing, true);
+    connected = session;
+    await store.getState().publishReviewed("retry");
+    assert.equal(prepare.mock.callCount(), 1, "a failed read or running receipt cannot authorize a retry");
+    connected = null;
   }
   await store.getState().checkPublication("check");
   assert.equal(writes, 1);
@@ -909,15 +914,17 @@ test("checking a receipt keeps an unresolved command until its result is availab
 });
 
 test("a missing attempt permits only an explicit retry of the original review", async (t) => {
+  let connected: typeof session | null = session;
   const writes: PublishPulseDraftRequest[] = [];
-  const { store } = fixture({
+  const { store, transport } = fixture({
     publish: async (_id: string, request: PublishPulseDraftRequest) => {
-      writes.push(request);
+      writes.push(structuredClone(request));
       if (writes.length === 1) throw new Error("Lost response");
       return receipt(request.commandId);
     },
-  });
+  }, () => connected);
   t.after(() => store.getState().dispose());
+  const prepare = t.mock.method(transport, "preparePublication");
   await store.getState().openDraft("a");
   await store.getState().reviewPublication();
   await store.getState().publishReviewed();
@@ -926,6 +933,10 @@ test("a missing attempt permits only an explicit retry of the original review", 
   await store.getState().checkPublication("check");
   await store.getState().publishReviewed();
   assert.equal(writes.length, 1, "an ordinary Publish cannot retry");
+  connected = null;
+  await store.getState().publishReviewed("retry");
+  assert.equal(prepare.mock.callCount(), 1, "a retry cannot start while disconnected");
+  connected = session;
   await store.getState().publishReviewed("retry");
   assert.deepEqual(writes, [writes[0], writes[0]]);
   assert.equal(activeEditor(store.getState())?.receipt?.id, writes[0].commandId);
