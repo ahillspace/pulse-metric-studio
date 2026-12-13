@@ -203,6 +203,20 @@ for (const malformed of [false, true]) test(`a disputed alias blocks deletion ac
   }), { code: 'delete_selection_unavailable' });
 });
 
+for (const late of [
+  [{ id: 'A', definition_id: 'another' }],
+  [{ id: 'A', site_id: 'another' }],
+  [{ id: 'A', is_default: true }, { id: 'A', is_default: false }],
+]) test(`a malformed page retains contrary evidence after the cutoff (${Object.keys(late[0]!)[1]})`, async () => {
+  mockDefinitionLists(id => Response.json({ metrics: id === 'first'
+    ? [{ id: 'A', definition_id: id, specification: { filters: [] }, is_default: false }]
+    : [null, ...late] }), ['first', 'second']);
+  const { snapshotId } = await loadPulseInventory(session, 'datasource');
+  await assert.rejects(new PulseDeletionService().preview({
+    context, snapshotId, definitionIds: [], metricIds: ['A'], allowIncompleteInventory: true,
+  }), { code: 'delete_selection_unavailable' });
+});
+
 test('a previously disputed ID can still introduce another conflicting alias', async () => {
   globalThis.fetch = async () => Response.json({ metrics: [
     { id: 'A', is_default: false }, { id: 'A', is_default: true },

@@ -93,6 +93,14 @@ test('a later ownership conflict blocks an open metric deletion without invalida
   const review = (id: string) => service.preview({ context, snapshotId, metricIds: [id], definitionIds: [], allowIncompleteInventory: false });
   const plan = await review('shared');
   const peer = await review('peer');
+  const pending = service.execute(plan);
+  // The inventory can change while execute awaits its local plan.
+  queueMicrotask(() => patchPulseInventory(session, context, snapshotId, {
+    upserts: [{ definitionId: 'second', metric: exactMetricVariant('shared', {}, {
+      id: 'shared', definition_id: 'second', is_default: false, specification: { filters: [] },
+    }) }], removedMetricIds: [], removedDefinitionIds: [],
+  }));
+  await assert.rejects(pending, { code: 'delete_selection_unavailable' });
   disputed = true;
   await loadPulseInventory(session, 'datasource', { refresh: true });
   await assert.rejects(service.execute(plan), { code: 'delete_selection_unavailable' });

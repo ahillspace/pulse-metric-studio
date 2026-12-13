@@ -157,6 +157,7 @@ export async function listMetricsInventory(
       else advertisedTotal = Math.max(advertisedTotal, data.total_available as number);
     }
     let progressed = false;
+    const beyondCutoff = new Map<string, PulseExactMetric>();
     for (const record of data.metrics) {
       if (!isRecord(record)) {
         pageFailure ??= 'Pulse metric inventory contains a malformed record.';
@@ -169,20 +170,23 @@ export async function listMetricsInventory(
         pageFailure ??= 'Pulse metric inventory contains a record without an identifier.';
         continue;
       }
-      const previous = metrics.get(id);
+      const previous = metrics.get(id) ?? beyondCutoff.get(id);
       if (!previous && metrics.size >= maxItems) pageFailure ??= 'Pulse metric inventory exceeds the local item limit.';
       // Even a previously disputed ID can introduce a conflicting alias.
       const conflict = metricIdentityConflict(record, id, definitionId, session.siteId);
-      const duplicateConflict = previous && (conflict || metricIdentityConflict(previous, id, definitionId, session.siteId)
-        || previous.is_default !== record.is_default
+      const duplicateConflict = previous && (previous.is_default !== record.is_default
         || !isDeepStrictEqual(inventorySpecifications(previous), inventorySpecifications(record)));
-      if (conflict === 'metric' || duplicateConflict) {
+      if (conflict || duplicateConflict) {
         const before = conflictingMetricIds.size;
         conflictingMetricIds.add(id);
         if (alias) conflictingMetricIds.add(alias);
         if (conflictingMetricIds.size !== before) progressed = true;
       }
-      if (previous || pageFailure) continue;
+      if (previous) continue;
+      if (pageFailure) {
+        beyondCutoff.set(id, record);
+        continue;
+      }
       metrics.set(id, record);
       progressed = true;
     }

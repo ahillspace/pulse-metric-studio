@@ -21,6 +21,13 @@ export interface DeleteDependencies {
   ) => ExistingMetricsResult | Promise<ExistingMetricsResult>;
   execute: typeof executeDeletes;
 }
+// A newer observation can disprove an ID's ownership while the local plan is
+// loading. Check the latest disputes immediately before admitting the batch.
+function requireUndisputedTargets(session: TableauSession, plan: PulseDeletePlan): void {
+  const disputed = getDisputedMetricIds(session, plan.context);
+  if (plan.targets.some(target => target.kind === "metric" && disputed.has(target.id))) throw selectionUnavailable();
+}
+
 export class PulseDeletionService {
   constructor(
     private readonly dependencies: DeleteDependencies = {
@@ -76,10 +83,7 @@ export class PulseDeletionService {
         affectedMetricIds,
       });
     }
-    // A refresh need not replace the reviewed snapshot to disprove an ID's ownership.
-    const disputed = getDisputedMetricIds(session, request.context);
     for (const metricId of metricIds) {
-      if (disputed.has(metricId)) throw selectionUnavailable();
       const definition = inventory.definitions.find((entry) =>
         entry.metrics.some((metric) => metric.metricId === metricId),
       );
@@ -142,8 +146,11 @@ export class PulseDeletionService {
       previewFingerprint,
     };
   }
-  preview(request: PreparePulseDeleteRequest): Promise<PulseDeletePlan> {
-    return this.plan(request, requirePulseOwner(request.context));
+  async preview(request: PreparePulseDeleteRequest): Promise<PulseDeletePlan> {
+    const session = requirePulseOwner(request.context);
+    const plan = await this.plan(request, session);
+    requireUndisputedTargets(session, plan);
+    return plan;
   }
   async execute(request: ExecutePulseDeleteRequest) {
     const session = requirePulseOwner(request.context);
@@ -155,7 +162,7 @@ export class PulseDeletionService {
         "The deletion selection does not match its reviewed plan. Review the selection again.",
         409,
       );
-    requirePulseOwner(request.context, session);
+    requireUndisputedTargets(session, plan);
     beginInventoryMutation(session, request.context, request.snapshotId);
     try {
     const result = await this.dependencies.execute(
