@@ -234,17 +234,12 @@ export function createRegistryController(
     const captureCooldown = (scope: ReturnType<typeof capture>, error: unknown) => {
       if (error instanceof PulseApiError) captureThrottle(scope, error.throttle);
     };
-    const record = (
-      scope: ReturnType<typeof capture>,
-      results: RegistryReceipt,
-      retry = false,
-    ) => {
+    const record = (scope: ReturnType<typeof capture>, results: RegistryReceipt) => {
       if (!receiptWriters.has(scope)) return;
       supersedeOlderReceipts(scope);
-      const visible = retry ? scope.key === activeKey() : current(scope);
       set((state) => ({
         outcomes: { ...state.outcomes, [scope.key]: results },
-        ...(visible ? { results } : {}),
+        ...(scope.key === activeKey() ? { results } : {}),
       }));
     };
     const addMissingEvidence = (state: FollowState | null, metricIds: string[]) => {
@@ -1052,7 +1047,7 @@ export function createRegistryController(
           items: previous ? mergeFollowTargetResults(previous.items, reconciled.items) : reconciled.items,
           unsent: reconciled.unsent,
           dialogId,
-        }, Boolean(previous));
+        });
         if (sentCount > 0 && !terminated) {
           const ids = [...new Set(results.filter(result => result.sent !== false && result.status !== "not_attempted").map(result => result.metricId))];
           supersedeDetails(scope, ids);
