@@ -500,7 +500,9 @@ This fallback validates source facts through cold reads; retained snapshots with
 Without a safe owned base, create returns 409 and requests **Refresh metrics** before sending writes.
 The provider's validated creation Boolean and metric ID establish created or existing outcomes without metric-list propagation polling.
 Supplied metric, definition, site, and datasource identifiers must match the captured destination.
-The planner checks explicit measurement period fields in both supported specification forms and accepts provider normalization of filters.
+The planner checks explicit measurement periods and filter lists in both supported specification forms.
+For categorical string filters, fields, inclusion mode, null handling and selected values must agree with the request.
+Tableau may omit filters from its response, reorder fields and values or supply extra default values for other types.
 The inventory row uses the requested specification after the identity checks pass.
 Conflicting aliases retain the known created or existing disposition and metric ID, but cannot produce mergeable inventory evidence.
 Missing display enrichment retains trusted captured facts; unknown default status remains unknown.

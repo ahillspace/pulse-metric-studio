@@ -337,9 +337,11 @@ test('a contradictory definition preserves reuse evidence and withholds the inve
   assert.equal(forkPlanHttpStatus(summary), 200);
 });
 
-test('variant receipts preserve confirmed outcomes but conflicting identities cannot authorize deletion', async () => {
+test('variant receipts preserve confirmed outcomes but conflicting identities or filters cannot authorize deletion', async () => {
   const context = { connectionId: 'fixture', serverUrl: session.serverUrl, siteId: session.siteId, datasourceLuid: 'datasource-1' };
   const definition = { metadata: { id: 'definition' }, specification: { datasource: { id: context.datasourceLuid } } };
+  const west = { field: 'Region', operator: 'OPERATOR_EQUAL', include_null: false, categorical_values: [{ string_value: 'West' }] };
+  const lastMonth = { granularity: 'GRANULARITY_BY_MONTH', range: 'RANGE_LAST_COMPLETE' };
   const responses = [
     { definition_id: 'another-definition' },
     { specification_reference: { definition_id: 'another-definition' } },
@@ -347,10 +349,13 @@ test('variant receipts preserve confirmed outcomes but conflicting identities ca
     { id: 'another-metric' },
     { site: { id: 'another-site' } },
     { metric_specification: { datasource: { id: 'another-datasource' } } },
+    { specification: { measurement_period: lastMonth, filters: [{ ...west, operator: 'OPERATOR_NOT_EQUAL' }] } },
+    { specification: { measurement_period: lastMonth, filters: [{ ...west, categorical_values: [{ string_value: 'East' }] }] } },
+    { specification: { filters: [west] }, metric_specification: { measurement_period: lastMonth, filters: [{ ...west, field: 'Segment' }] } },
     { definition_id: 'definition', site_id: session.siteId },
   ];
   const metrics = responses.map((_, index) => ({
-    id: `source-${index}`, definition_id: 'definition', is_default: false, specification: { index },
+    id: `source-${index}`, definition_id: 'definition', is_default: false, specification: { index, filters: [west] },
   }));
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
@@ -379,17 +384,25 @@ test('variant receipts preserve confirmed outcomes but conflicting identities ca
     assert.deepEqual(summary.results.map(result => [result.metricId, result.creationStatus]),
       responses.map((_, index) => [`destination-${index}`, index % 2 === 0 ? 'created' : 'existing']));
     const patch = summary.inventoryPatch!;
-    const preview = await app.inject({ method: 'POST', url: '/api/pulse/registry/delete-preview', payload: {
-      context, snapshotId: patch.snapshotId, definitionIds: [], metricIds: ['destination-0'],
+    const preview = (metricId: string) => app.inject({ method: 'POST', url: '/api/pulse/registry/delete-preview', payload: {
+      context, snapshotId: patch.snapshotId, definitionIds: [], metricIds: [metricId],
     } });
-    assert.equal(preview.statusCode, 409, preview.body);
-    assert.equal(preview.json().code, 'delete_selection_unavailable');
-    assert.deepEqual(patch.upserts.map(entry => entry.metric.metricId), ['destination-6']);
-    assert.ok(summary.results.slice(0, -1).every(result => result.reconciliationStatus === 'failed'));
+    for (const result of summary.results.slice(0, -1)) {
+      const rejected = await preview(result.metricId!);
+      assert.equal(rejected.statusCode, 409, rejected.body);
+      assert.equal(rejected.json().code, 'delete_selection_unavailable');
+      assert.equal(result.status, result.creationStatus);
+      assert.equal(result.reconciliationStatus, 'failed');
+      assert.equal(result.metric, undefined);
+      assert.deepEqual(result.requestedSpecification?.filters, [west]);
+      assert.deepEqual(result.requestedSpecification?.measurement_period, lastMonth);
+    }
+    assert.deepEqual(patch.upserts.map(entry => entry.metric.metricId), ['destination-9']);
+    assert.equal((await preview('destination-9')).statusCode, 200);
   } finally { await app.close(); globalThis.fetch = originalFetch; }
 });
 
-test('conflicting provider periods cannot enter inventory while normalized filters remain mergeable', async () => {
+test('conflicting provider periods or filters cannot enter inventory while normalized filters remain mergeable', async () => {
   const context = { connectionId: 'fixture', serverUrl: session.serverUrl, siteId: session.siteId, datasourceLuid: catalog.datasourceLuid };
   const definition = await dependencies().getDefinition(session, 'definition-1');
   const region = { field: 'Region', operator: 'OPERATOR_EQUAL', include_null: false, categorical_values: [{ string_value: 'West' }] };
@@ -431,6 +444,8 @@ test('conflicting provider periods cannot enter inventory while normalized filte
       await fork('LAST_30_DAYS', { specification: { measurement_period: { last_x_period: { period: 7 } } } }),
       await fork('LAST_30_DAYS', { specification: { measurement_period: { last_x_period: { period_type: 'GRANULARITY_BY_WEEK' } } } }),
       await fork('LAST_30_DAYS', { metric_specification: { measurement_period: { last_x_periods: { include_current_period: false } } } }),
+      await fork('LAST_MONTH', { specification: { filters: [] } }),
+      await fork('LAST_MONTH', { metric_specification: { filters: [{ ...region, include_null: true }] } }),
     ]) {
       assert.equal(result.created, 1);
       assert.equal(result.results[0]?.metricId, 'destination');
@@ -478,13 +493,21 @@ test('real getOrCreate adapter accepts a filtered variant whose returned specifi
         definition_id: 'definition-1',
         specification: {
           ...requested,
-          filters: [{ field: 'Region', operator: 'OPERATOR_EQUAL', categorical_values: [{ string_value: 'West', bool_value: false, null_value: 'NULL_VALUE' }], include_null: false }],
+          filters: [
+            { field: 'Segment', operator: 'OPERATOR_EQUAL', categorical_values: [{ string_value: 'Enterprise' }] },
+            { field: 'Region', operator: 'OPERATOR_EQUAL', include_null: false, categorical_values: [
+              { string_value: 'West', bool_value: false, null_value: 'NULL_VALUE' }, { string_value: 'East' },
+            ] },
+          ],
         },
       },
     });
   };
   try {
-    const summary = await new PulseForkPlanService(dependencies({ getOrCreate: getOrCreatePulseMetric })).forkMetrics(session, { version: 1, sourceMetricIds: ['metric-1'], timeframe: { key: 'LAST_30_DAYS' }, clauses: [] });
+    const summary = await new PulseForkPlanService(dependencies({ getOrCreate: getOrCreatePulseMetric })).forkMetrics(session, {
+      version: 1, sourceMetricIds: ['metric-1'], timeframe: { key: 'LAST_30_DAYS' },
+      clauses: [{ fieldId: 'field-region', selection: { mode: 'VALUES', values: ['West', 'East'] } }],
+    });
     assert.equal(summary.results[0]?.status, 'created');
     assert.equal(summary.results[0]?.creationStatus, 'created');
     assert.equal(summary.results[0]?.metric?.metricId, 'fork-1');

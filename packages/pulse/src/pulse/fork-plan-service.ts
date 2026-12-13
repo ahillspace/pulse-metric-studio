@@ -244,7 +244,7 @@ export class PulseForkPlanService {
         const raw = response.raw;
         const providerMetric = isRecord(raw) && isRecord(raw.metric) ? raw.metric as PulseExactMetric : undefined;
         const evidence = { sourceMetricId: source.metricId, status: creationStatus, creationStatus, sent: true, metricId: response.metricId, requestedSpecification: specification };
-        const conflict = providerMetric && destinationConflict(providerMetric, response.metricId, source, capturedSiteId, specification.measurement_period);
+        const conflict = providerMetric && destinationConflict(providerMetric, response.metricId, source, capturedSiteId, specification);
         if (conflict) return {
           ...evidence, reconciliationStatus: 'failed',
           error: `Tableau returned conflicting ${conflict}. Refresh metrics to reconcile this destination before managing it.`,
@@ -565,17 +565,35 @@ function destinationConflict(
   metricId: string,
   source: ResolvedSource,
   siteId: string,
-  requestedPeriod: unknown,
+  requested: Record<string, unknown>,
 ): string | undefined {
   const identity = metricIdentityConflict(metric, metricId, source.definitionId, siteId);
   if (identity) return `${identity} identity`;
   const specifications = [metric.specification, metric.metric_specification];
-  for (const datasource of specifications.map(specification => specification?.datasource)) {
+  for (const specification of specifications) {
+    const datasource = specification?.datasource;
     if (isRecord(datasource) && datasource.id !== undefined && datasource.id !== source.datasourceLuid) return 'datasource identity';
+    if (specification?.filters !== undefined && canonicalFilters(specification.filters) !== canonicalFilters(requested.filters)) {
+      return 'filters';
+    }
   }
-  if (!measurementPeriodsAgree(requestedPeriod, ...specifications.map(specification => specification?.measurement_period))) {
+  if (!measurementPeriodsAgree(requested.measurement_period, ...specifications.map(specification => specification?.measurement_period))) {
     return 'measurement periods';
   }
+}
+
+// Tableau can populate defaults for other value types alongside a selected string.
+function canonicalFilters(filters: unknown = []): string | undefined {
+  if (!Array.isArray(filters)) return undefined;
+  const normalized = filters.map((filter: unknown) => {
+    if (!isRecord(filter) || !Array.isArray(filter.categorical_values)) return filter;
+    const { field, operator = 'OPERATOR_EQUAL', include_null = false } = filter;
+    if (typeof field !== 'string' || (operator !== 'OPERATOR_EQUAL' && operator !== 'OPERATOR_NOT_EQUAL')) return filter;
+    const values = filter.categorical_values.map((value: unknown) => isRecord(value) ? value.string_value : undefined);
+    if (!values.every(value => typeof value === 'string')) return filter;
+    return { field, operator, include_null, categorical_values: values.map(string_value => ({ string_value })) };
+  });
+  return canonicalDestination({ filters: normalized });
 }
 
 // An inherited period can be incomplete, so check supplied values across all three sources.
